@@ -23,12 +23,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -45,6 +44,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chandyou.tunelyx.ui.theme.AccentColorPreset
+import com.chandyou.tunelyx.ui.components.appleOverscroll
+import com.chandyou.tunelyx.ui.theme.TunelyxIcons
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
 import com.chandyou.tunelyx.viewmodel.DiscoverViewModel
 
@@ -61,259 +62,231 @@ fun AppearanceScreen(
     val isImmersiveDockEnabled by viewModel.isImmersiveDockEnabled.collectAsState()
     val isDockShowLabelsEnabled by viewModel.isDockShowLabelsEnabled.collectAsState()
 
+    val dividerColor = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.08f else 0.10f)
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(colors.bgBase)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
     ) {
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Top Navigation Header
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(top = 12.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
                 onClick = onBack,
-                modifier = Modifier.size(40.dp)
+                modifier = Modifier.size(36.dp)
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    imageVector = TunelyxIcons.ArrowBack,
                     contentDescription = "Back",
-                    tint = colors.textPrimary
+                    tint = colors.textPrimary,
+                    modifier = Modifier.size(20.dp)
                 )
             }
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = "Appearance",
+                style = MaterialTheme.typography.headlineMedium,
                 fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                color = colors.textPrimary,
-                letterSpacing = (-0.5).sp
+                color = colors.textPrimary
             )
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
-
-        // 1. Theme Mode Card
         Column(
             modifier = Modifier
+                .weight(1f)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(colors.cardBg)
-                .border(1.dp, colors.borderSubtle, RoundedCornerShape(16.dp))
-                .padding(16.dp)
+                .appleOverscroll()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+        ) {
+            Spacer(modifier = Modifier.height(10.dp))
+
+        Spacer(modifier = Modifier.height(18.dp))
+
+        // 1. Dark Theme
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { viewModel.setDarkTheme(!isDarkTheme) }
+                .padding(vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "THEME MODE",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = colors.textSecondary,
-                letterSpacing = 0.8.sp
+                text = "Dark Theme",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = colors.textPrimary
             )
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { viewModel.setDarkTheme(!isDarkTheme) }
-                    .padding(vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Dark Theme",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.textPrimary
+            Switch(
+                checked = isDarkTheme,
+                onCheckedChange = { viewModel.setDarkTheme(it) },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = colors.onAccent,
+                    checkedTrackColor = colors.accentGreen,
+                    checkedBorderColor = colors.accentGreen,
+                    uncheckedThumbColor = colors.textSecondary,
+                    uncheckedTrackColor = colors.bgBase,
+                    uncheckedBorderColor = colors.borderFocus
                 )
-                Switch(
-                    checked = isDarkTheme,
-                    onCheckedChange = { viewModel.setDarkTheme(it) },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = colors.onAccent,
-                        checkedTrackColor = colors.accentGreen,
-                        checkedBorderColor = colors.accentGreen,
-                        uncheckedThumbColor = colors.textSecondary,
-                        uncheckedTrackColor = colors.bgBase,
-                        uncheckedBorderColor = colors.borderFocus
-                    )
-                )
-            }
+            )
+        }
+
+        HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // 2. Navigation Controls
+        Text(
+            text = "NAVIGATION CONTROLS",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = colors.textSecondary,
+            letterSpacing = 0.8.sp
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .clip(CircleShape)
+                .background(colors.bgSurfaceElevated)
+                .border(0.8.dp, colors.borderSubtle, CircleShape)
+                .padding(3.dp)
+        ) {
+            AppearanceSegmentButton(
+                text = "Dock",
+                isSelected = isImmersiveDockEnabled,
+                onClick = { viewModel.setImmersiveDockEnabled(true) },
+                modifier = Modifier.weight(1f)
+            )
+            AppearanceSegmentButton(
+                text = "Bar",
+                isSelected = !isImmersiveDockEnabled,
+                onClick = { viewModel.setImmersiveDockEnabled(false) },
+                modifier = Modifier.weight(1f)
+            )
         }
 
         Spacer(modifier = Modifier.height(16.dp))
+        HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+        Spacer(modifier = Modifier.height(16.dp))
 
-        // 2. Navigation Style Card (Immersive Dock toggle as segmented selector)
-        Column(
+        // 3. Card Style
+        Text(
+            text = "CARD STYLE",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = colors.textSecondary,
+            letterSpacing = 0.8.sp
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(colors.cardBg)
-                .border(1.dp, colors.borderSubtle, RoundedCornerShape(16.dp))
-                .padding(16.dp)
+                .height(40.dp)
+                .clip(CircleShape)
+                .background(colors.bgSurfaceElevated)
+                .border(0.8.dp, colors.borderSubtle, CircleShape)
+                .padding(3.dp)
         ) {
-            Text(
-                text = "NAVIGATION CONTROLS",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = colors.textSecondary,
-                letterSpacing = 0.8.sp
+            AppearanceSegmentButton(
+                text = "Immersive",
+                isSelected = isImmersiveMode,
+                onClick = { viewModel.setCardMode(true) },
+                modifier = Modifier.weight(1f)
             )
-            Spacer(modifier = Modifier.height(14.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x18FFFFFF))
-                    .padding(3.dp)
-            ) {
-                AppearanceSegmentButton(
-                    text = "Dock",
-                    isSelected = isImmersiveDockEnabled,
-                    onClick = { viewModel.setImmersiveDockEnabled(true) },
-                    modifier = Modifier.weight(1f)
-                )
-                AppearanceSegmentButton(
-                    text = "Bar",
-                    isSelected = !isImmersiveDockEnabled,
-                    onClick = { viewModel.setImmersiveDockEnabled(false) },
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            AppearanceSegmentButton(
+                text = "Minimalist",
+                isSelected = !isImmersiveMode,
+                onClick = { viewModel.setCardMode(false) },
+                modifier = Modifier.weight(1f)
+            )
         }
 
         Spacer(modifier = Modifier.height(16.dp))
-
-        // 3. Card Visual Style Card (Immersive vs Minimalist)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(colors.cardBg)
-                .border(1.dp, colors.borderSubtle, RoundedCornerShape(16.dp))
-                .padding(16.dp)
-        ) {
-            Text(
-                text = "CARD AESTHETICS",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = colors.textSecondary,
-                letterSpacing = 0.8.sp
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x18FFFFFF))
-                    .padding(3.dp)
-            ) {
-                AppearanceSegmentButton(
-                    text = "Immersive",
-                    isSelected = isImmersiveMode,
-                    onClick = { viewModel.setCardMode(true) },
-                    modifier = Modifier.weight(1f)
-                )
-                AppearanceSegmentButton(
-                    text = "Minimalist",
-                    isSelected = !isImmersiveMode,
-                    onClick = { viewModel.setCardMode(false) },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
+        HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
         Spacer(modifier = Modifier.height(16.dp))
 
-        // 4. Accent Color Palette Card
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(colors.cardBg)
-                .border(1.dp, colors.borderSubtle, RoundedCornerShape(16.dp))
-                .padding(16.dp)
+        // 4. Accent Color Palette
+        Text(
+            text = "ACCENT PALETTE",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = colors.textSecondary,
+            letterSpacing = 0.8.sp
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "ACCENT PALETTE",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = colors.textSecondary,
-                letterSpacing = 0.8.sp
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AccentColorPreset.entries.forEach { preset ->
-                    val isSelected = preset == accentPreset
-                    val interaction = remember { MutableInteractionSource() }
-                    val isPressed by interaction.collectIsPressedAsState()
-                    val scale by animateFloatAsState(
-                        targetValue = if (isPressed) 0.88f else if (isSelected) 1.08f else 1.0f,
-                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-                        label = "accentScale_${preset.name}"
-                    )
+            AccentColorPreset.entries.forEach { preset ->
+                val isSelected = preset == accentPreset
+                val interaction = remember { MutableInteractionSource() }
+                val isPressed by interaction.collectIsPressedAsState()
+                val scale by animateFloatAsState(
+                    targetValue = if (isPressed) 0.88f else if (isSelected) 1.08f else 1.0f,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                    label = "accentScale_${preset.name}"
+                )
 
-                    // In light mode, the white preset renders as sleek black (#18181B) to prevent being invisible on light cards
-                    val swatchColor = if (!isDarkTheme && preset == AccentColorPreset.WHITE) {
-                        Color(0xFF18181B)
-                    } else {
-                        preset.color
-                    }
-                    val swatchGlow = if (!isDarkTheme && preset == AccentColorPreset.WHITE) {
-                        Color(0x2818181B)
-                    } else {
-                        preset.glow
-                    }
+                val swatchColor = if (!isDarkTheme && preset == AccentColorPreset.WHITE) {
+                    Color(0xFF18181B)
+                } else {
+                    preset.color
+                }
+                val swatchGlow = if (!isDarkTheme && preset == AccentColorPreset.WHITE) {
+                    Color(0x2818181B)
+                } else {
+                    preset.glow
+                }
 
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .scale(scale)
+                        .clip(CircleShape)
+                        .background(if (isSelected) swatchGlow else Color.Transparent)
+                        .border(
+                            width = if (isSelected) 2.dp else 1.dp,
+                            color = if (isSelected) swatchColor else colors.borderSubtle,
+                            shape = CircleShape
+                        )
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = null
+                        ) { viewModel.setAccentPreset(preset) },
+                    contentAlignment = Alignment.Center
+                ) {
                     Box(
                         modifier = Modifier
-                            .size(46.dp)
-                            .scale(scale)
+                            .size(22.dp)
                             .clip(CircleShape)
-                            .background(if (isSelected) swatchGlow else Color.Transparent)
-                            .border(
-                                width = if (isSelected) 2.dp else 1.dp,
-                                color = if (isSelected) swatchColor else colors.borderSubtle,
-                                shape = CircleShape
-                            )
-                            .clickable(
-                                interactionSource = interaction,
-                                indication = null
-                            ) { viewModel.setAccentPreset(preset) },
+                            .background(swatchColor),
                         contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(swatchColor),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (isSelected) {
-                                val dotColor = if (!isDarkTheme && preset == AccentColorPreset.WHITE) {
-                                    Color.White
-                                } else if (preset == AccentColorPreset.WHITE) {
-                                    Color.Black
-                                } else {
-                                    Color.White
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(dotColor)
-                                )
+                        if (isSelected) {
+                            val dotColor = if (!isDarkTheme && preset == AccentColorPreset.WHITE) {
+                                Color.White
+                            } else if (preset == AccentColorPreset.WHITE) {
+                                Color.Black
+                            } else {
+                                Color.White
                             }
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor)
+                            )
                         }
                     }
                 }
@@ -321,50 +294,44 @@ fun AppearanceScreen(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
+        HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+        Spacer(modifier = Modifier.height(16.dp))
 
-        // 5. Bottom Navigation Style (Title and Icon vs Icon Only)
-        Column(
+        // 5. Bottom Navigation Style
+        Text(
+            text = "BOTTOM NAV STYLE",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = colors.textSecondary,
+            letterSpacing = 0.8.sp
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(colors.cardBg)
-                .border(1.dp, colors.borderSubtle, RoundedCornerShape(16.dp))
-                .padding(16.dp)
+                .height(40.dp)
+                .clip(CircleShape)
+                .background(colors.bgSurfaceElevated)
+                .border(0.8.dp, colors.borderSubtle, CircleShape)
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Text(
-                text = "BOTTOM NAV STYLE",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = colors.textSecondary,
-                letterSpacing = 0.8.sp
+            AppearanceSegmentButton(
+                text = "Title & Icon",
+                isSelected = isDockShowLabelsEnabled,
+                onClick = { viewModel.setDockShowLabelsEnabled(true) },
+                modifier = Modifier.weight(1f)
             )
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .clip(CircleShape)
-                    .background(colors.bgSurfaceElevated)
-                    .border(1.dp, colors.borderSubtle, CircleShape)
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                AppearanceSegmentButton(
-                    text = "Title & Icon",
-                    isSelected = isDockShowLabelsEnabled,
-                    onClick = { viewModel.setDockShowLabelsEnabled(true) },
-                    modifier = Modifier.weight(1f)
-                )
-                AppearanceSegmentButton(
-                    text = "Icon Only",
-                    isSelected = !isDockShowLabelsEnabled,
-                    onClick = { viewModel.setDockShowLabelsEnabled(false) },
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            AppearanceSegmentButton(
+                text = "Icon Only",
+                isSelected = !isDockShowLabelsEnabled,
+                onClick = { viewModel.setDockShowLabelsEnabled(false) },
+                modifier = Modifier.weight(1f)
+            )
         }
 
-        Spacer(modifier = Modifier.height(32.dp))
+        Spacer(modifier = Modifier.height(28.dp))
+        }
     }
 }
 
@@ -399,7 +366,7 @@ private fun AppearanceSegmentButton(
     ) {
         Text(
             text = text,
-            fontSize = 13.sp,
+            style = MaterialTheme.typography.labelLarge,
             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
             color = if (isSelected) colors.onAccent else colors.textSecondary
         )

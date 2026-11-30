@@ -3,6 +3,7 @@
 import com.chandyou.tunelyx.model.Genre
 import com.chandyou.tunelyx.model.MusicProvider
 import com.chandyou.tunelyx.model.Track
+import com.chandyou.tunelyx.model.TrackStyle
 import com.chandyou.tunelyx.model.cleanTrackTitle
 import com.chandyou.tunelyx.model.splitArtistNames
 import kotlinx.coroutines.Dispatchers
@@ -10,48 +11,22 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 
-/**
- * Dedicated JioSaavn API provider handler.
- *
- * Real response payload reference schema (queried from https://www.jiosaavn.com/api.php?__call=search.getResults):
- * ```json
- * {
- *   "id": "QcfFd62t",
- *   "title": "Tu Mil Jaaye (From &quot;KING&quot;)",
- *   "type": "song",
- *   "image": "https://c.saavncdn.com/320/Tu-Mil-Jaaye-From-KING-Hindi-2026-20261031131042-150x150.jpg",
- *   "language": "hindi",
- *   "year": "2026",
- *   "more_info": {
- *     "music": "Sachin-Jigar, Ed Sheeran",
- *     "album": "Tu Mil Jaaye (From &quot;KING&quot;)",
- *     "320kbps": "true",
- *     "encrypted_media_url": "ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyj4ZDyRkajGN2q4KeBCxtREh4spXbqfrBgV8FtvB9QO2H160XU/sCaBw7tS9a8Gtq",
- *     "duration": "315",
- *     "vlink": "https://jiotunepreview.jio.com/content/Converted/010910093821626.mp3",
- *     "artistMap": {
- *       "primary_artists": [
- *         { "id": "461968", "name": "Sachin-Jigar", "role": "primary_artists" },
- *         { "id": "578407", "name": "Ed Sheeran", "role": "primary_artists" },
- *         { "id": "459320", "name": "Arijit Singh", "role": "primary_artists" }
- *       ]
- *     }
- *   }
- * }
- * ```
- */
 object JioSaavnProvider : MusicProviderClient {
 
     override val provider: MusicProvider = MusicProvider.JIOSAAVN
 
     private val mutex = Mutex()
-    private val rateGuard = ProviderRateGuard(
+    internal val rateGuard = ProviderRateGuard(
         minIntervalMs = 200L,
         maxRequestsPerWindow = 45,
         windowMs = 60_000L,
@@ -67,141 +42,295 @@ object JioSaavnProvider : MusicProviderClient {
         limit: Int,
         isColdStart: Boolean,
         artistSeed: String?,
-        page: Int
+        page: Int,
+        exclusionFilter: DiscoveryExclusionFilter,
+        preferredArtists: List<String>,
+        languageAffinities: Map<String, Int>,
+        styleAffinities: Map<TrackStyle, Int>
     ): ProviderFetchResult {
         val targetLanguages = if (languages.isNotEmpty()) languages else setOf("Hindi")
-        val cacheKey = "saavn::g=${genre?.name}::l=${targetLanguages.sorted().joinToString(",")}::a=$artistSeed::p=$page::n=$limit"
-        rateGuard.getCached(cacheKey)?.let { cached ->
-            return ProviderFetchResult(tracks = cached)
+        val queryLangs = ProviderNormalizer.selectLanguageBatch(
+            targetLanguages = targetLanguages,
+            page = page,
+            maxBatchSize = 3,
+            languageAffinities = languageAffinities
+        )
+        val queryPairs = queryLangs.map { lang ->
+            lang to ProviderNormalizer.getDiverseQueryTerm(
+                genre = genre,
+                lang = lang,
+                artistSeed = artistSeed,
+                page = page,
+                exclusionFilter = exclusionFilter,
+                isColdStart = isColdStart,
+                preferredArtists = preferredArtists,
+                styleAffinities = styleAffinities
+            )
         }
+        val querySig = queryPairs.joinToString("|") { "${it.first}:${it.second.lowercase()}" }
+        val cacheKey = "saavn::g=${genre?.name}::q=$querySig::p=$page::n=$limit"
 
-        val cooldownSec = rateGuard.remainingCooldownSeconds()
-        if (cooldownSec > 0L) {
-            return ProviderFetchResult(
-                tracks = emptyList(),
-                errorMessage = "JioSaavn server cooldown (${cooldownSec}s). Try again shortly or switch service."
+        val rawRes = rateGuard.coalesceFetch(cacheKey) {
+            rateGuard.getCached(cacheKey)?.let { cached ->
+                return@coalesceFetch ProviderFetchResult(
+                    tracks = cached,
+                    queryTermUsed = queryPairs.firstOrNull()?.second
+                )
+            }
+
+            val cooldownSec = rateGuard.remainingCooldownSeconds()
+            if (cooldownSec > 0L) {
+                return@coalesceFetch ProviderFetchResult(
+                    tracks = emptyList(),
+                    errorMessage = "JioSaavn server cooldown (${cooldownSec}s). Try again shortly or switch service."
+                )
+            }
+
+            val results = mutableListOf<Track>()
+            var lastError: String? = null
+            var lastWarning: String? = null
+
+            try {
+                val perLangLimit = ((limit * 2) / queryLangs.size).coerceIn(15, 35)
+
+                val responses = coroutineScope {
+                    queryPairs.map { (_, queryTerm) ->
+                        async(Dispatchers.IO) {
+                            queryTerm to executeSaavnSearch(queryTerm, perLangLimit, page)
+                        }
+                    }.awaitAll()
+                }
+
+                for ((_, httpRes) in responses) {
+                    if (httpRes.warningMessage != null) lastWarning = httpRes.warningMessage
+                    if (httpRes.errorMessage != null) lastError = httpRes.errorMessage
+
+                    val songArray = httpRes.json?.optJSONArray("results") ?: continue
+                    results.addAll(
+                        parseSongArray(
+                            songArray = songArray,
+                            requestedGenre = genre,
+                            targetLanguages = targetLanguages,
+                            applyLanguageFilter = true
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                lastError = "Internal catalog error (JioSaavn): ${e.localizedMessage ?: "unknown failure"}"
+            }
+
+            val uniqueTracks = results.distinctBy { it.id }
+            if (uniqueTracks.isNotEmpty()) {
+                rateGuard.putCached(cacheKey, uniqueTracks)
+            }
+            ProviderFetchResult(
+                tracks = uniqueTracks,
+                errorMessage = if (uniqueTracks.isEmpty()) lastError else null,
+                warningMessage = lastWarning,
+                queryTermUsed = queryPairs.firstOrNull()?.second
             )
         }
 
-        val results = mutableListOf<Track>()
-        var lastError: String? = null
-        var lastWarning: String? = null
+        val filtered = ProviderNormalizer.filterTracksByExclusion(rawRes.tracks, exclusionFilter).take(limit)
+        val filteredRatio = if (rawRes.tracks.isNotEmpty()) {
+            val excludedCount = rawRes.tracks.size - ProviderNormalizer.filterTracksByExclusion(rawRes.tracks, exclusionFilter).size
+            excludedCount.toFloat() / rawRes.tracks.size.toFloat()
+        } else 0f
+        return rawRes.copy(
+            tracks = filtered,
+            errorMessage = if (filtered.isEmpty()) rawRes.errorMessage else null,
+            filteredRatio = filteredRatio
+        )
+    }
 
-        try {
-            val queryLangs = targetLanguages.take(3)
-            val perLangLimit = (limit * 2 / queryLangs.size).coerceIn(20, 40)
+    override suspend fun searchTracks(
+        query: String,
+        languages: Set<String>,
+        limit: Int
+    ): ProviderFetchResult {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return ProviderFetchResult(emptyList())
+        val effectiveLimit = limit.coerceIn(5, 25)
+        val cacheKey = "saavn_search::${trimmed.lowercase()}::n=$effectiveLimit"
 
-            val responses = coroutineScope {
-                queryLangs.map { lang ->
-                    async(Dispatchers.IO) {
-                        val queryTerm = ProviderNormalizer.getDiverseQueryTerm(genre, lang, artistSeed, page)
-                        val encoded = URLEncoder.encode(queryTerm, "UTF-8")
-                        val endpoint = "https://www.jiosaavn.com/api.php?__call=search.getResults&q=$encoded&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=$perLangLimit&p=$page"
-
-                        val slotError = rateGuard.acquireSlotOrError(mutex, "JioSaavn")
-                        val httpRes = if (slotError != null) {
-                            HttpJsonResult(errorMessage = slotError)
-                        } else {
-                            ProviderHttpClient.getJson(endpoint, rateGuard = rateGuard, providerName = "JioSaavn")
-                        }
-                        lang to httpRes
-                    }
-                }.awaitAll()
+        return rateGuard.coalesceFetch(cacheKey) {
+            rateGuard.getCached(cacheKey)?.let { cached ->
+                return@coalesceFetch ProviderFetchResult(tracks = cached)
             }
 
-            for ((_, httpRes) in responses) {
-                if (httpRes.warningMessage != null) lastWarning = httpRes.warningMessage
-                if (httpRes.errorMessage != null) lastError = httpRes.errorMessage
+            val cooldownSec = rateGuard.remainingCooldownSeconds()
+            if (cooldownSec > 0L) {
+                return@coalesceFetch ProviderFetchResult(
+                    tracks = emptyList(),
+                    errorMessage = "JioSaavn server cooldown (${cooldownSec}s)."
+                )
+            }
 
-                val songArray = httpRes.json?.optJSONArray("results") ?: continue
+            try {
+                val httpRes = executeSaavnSearch(trimmed, effectiveLimit, page = 1)
+                val songArray = httpRes.json?.optJSONArray("results")
+                val parsed = if (songArray != null) {
+                    parseSongArray(
+                        songArray = songArray,
+                        requestedGenre = null,
+                        targetLanguages = emptySet(),
+                        applyLanguageFilter = false
+                    ).distinctBy { it.id }.take(effectiveLimit)
+                } else {
+                    emptyList()
+                }
+                if (parsed.isNotEmpty()) {
+                    rateGuard.putCached(cacheKey, parsed)
+                }
+                ProviderFetchResult(
+                    tracks = parsed,
+                    errorMessage = if (parsed.isEmpty()) httpRes.errorMessage else null,
+                    warningMessage = httpRes.warningMessage
+                )
+            } catch (e: Exception) {
+                ProviderFetchResult(
+                    tracks = emptyList(),
+                    errorMessage = "Internal catalog error (JioSaavn): ${e.localizedMessage ?: "unknown failure"}"
+                )
+            }
+        }
+    }
 
-                for (i in 0 until songArray.length()) {
-                    val item = songArray.getJSONObject(i)
-                    val id = item.optString("id", "saavn_${System.currentTimeMillis()}_${results.size}")
-                    val title = cleanTrackTitle(ProviderNormalizer.cleanHtmlEntities(item.optString("title", "Unknown Track")))
-                    val moreInfo = item.optJSONObject("more_info")
+    private suspend fun executeSaavnSearch(queryTerm: String, count: Int, page: Int): HttpJsonResult {
+        val encoded = URLEncoder.encode(queryTerm, "UTF-8")
+        val endpoint = "https://www.jiosaavn.com/api.php?__call=search.getResults&q=$encoded&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=$count&p=$page"
+        val slotError = rateGuard.acquireSlotOrError(mutex, "JioSaavn")
+        return if (slotError != null) {
+            HttpJsonResult(errorMessage = slotError)
+        } else {
+            ProviderHttpClient.getJson(endpoint, rateGuard = rateGuard, providerName = "JioSaavn")
+        }
+    }
 
-                    val rawSongLang = item.optString("language", "").trim().ifEmpty {
-                        moreInfo?.optString("language", "")?.trim().orEmpty()
-                    }
-                    if (rawSongLang.isEmpty()) continue
+    private fun parseSongArray(
+        songArray: JSONArray,
+        requestedGenre: Genre?,
+        targetLanguages: Set<String>,
+        applyLanguageFilter: Boolean
+    ): List<Track> {
+        val results = mutableListOf<Track>()
+        for (i in 0 until songArray.length()) {
+            val item = songArray.optJSONObject(i) ?: continue
+            val id = item.optString("id", "saavn_${System.currentTimeMillis()}_${results.size}")
+            val title = cleanTrackTitle(ProviderNormalizer.cleanHtmlEntities(item.optString("title", "Unknown Track")))
+            val moreInfo = item.optJSONObject("more_info")
 
-                    val albumName = ProviderNormalizer.cleanHtmlEntities(moreInfo?.optString("album", "Single") ?: "Single")
-                    val subtitleMeta = ProviderNormalizer.cleanHtmlEntities(item.optString("subtitle", ""))
+            val rawSongLang = item.optString("language", "").trim().ifEmpty {
+                moreInfo?.optString("language", "")?.trim().orEmpty()
+            }
+            if (applyLanguageFilter && rawSongLang.isEmpty()) continue
 
-                    val rawArtists = extractJioSaavnArtists(moreInfo, subtitleMeta)
-                    val separatedArtists = splitArtistNames(rawArtists, title)
-                    val displayArtist = separatedArtists.joinToString(", ")
+            val albumName = ProviderNormalizer.cleanHtmlEntities(moreInfo?.optString("album", "Single") ?: "Single")
+            val subtitleMeta = ProviderNormalizer.cleanHtmlEntities(item.optString("subtitle", ""))
 
-                    if (!ProviderNormalizer.matchesLanguageSelection(
-                            targetLanguages = targetLanguages,
-                            explicitLanguage = rawSongLang,
-                            title = title,
-                            artist = displayArtist,
-                            album = albumName,
-                            genreMeta = subtitleMeta
-                        )
-                    ) {
-                        continue
-                    }
+            val rawArtists = extractJioSaavnArtists(moreInfo, subtitleMeta)
+            val separatedArtists = splitArtistNames(rawArtists, title)
+            val displayArtist = separatedArtists.joinToString(", ")
 
-                    val artworkUrl = upgradeSaavnArtworkUrl(item.optString("image", ""))
-                    val highQualityStream = decryptMediaUrl(
-                        encryptedBase64 = moreInfo?.optString("encrypted_media_url").orEmpty(),
-                        has320Kbps = moreInfo?.optString("320kbps").equals("true", ignoreCase = true)
+            if (applyLanguageFilter && !ProviderNormalizer.matchesLanguageSelection(
+                    targetLanguages = targetLanguages,
+                    explicitLanguage = rawSongLang,
+                    title = title,
+                    artist = displayArtist,
+                    album = albumName,
+                    genreMeta = subtitleMeta,
+                    requestedGenre = requestedGenre
+                )
+            ) {
+                continue
+            }
+
+            val artworkUrl = upgradeSaavnArtworkUrl(item.optString("image", ""))
+            val highQualityStream = decryptMediaUrl(
+                encryptedBase64 = moreInfo?.optString("encrypted_media_url").orEmpty(),
+                has320Kbps = moreInfo?.optString("320kbps").equals("true", ignoreCase = true)
+            )
+            val fallbackVlink = ProviderNormalizer.normalizeHttpsUrl(
+                moreInfo?.optString("vlink")?.takeIf { it.startsWith("http") }
+            )
+            val streamUrl = highQualityStream ?: fallbackVlink
+            val realDurationSec = moreInfo?.optString("duration")?.toIntOrNull()
+                ?: item.optString("duration")?.toIntOrNull()
+                ?: 0
+            val playCount = item.optString("play_count").toLongOrNull()
+                ?: moreInfo?.optString("play_count")?.toLongOrNull()
+            val releaseDateStr = moreInfo?.optString("release_date")?.trim().orEmpty()
+
+            if (applyLanguageFilter && !isEligibleDiscoveryTrack(
+                    title = title,
+                    artist = displayArtist,
+                    album = albumName,
+                    durationSec = realDurationSec,
+                    playCount = playCount,
+                    releaseDateStr = releaseDateStr
+                )
+            ) {
+                continue
+            }
+
+            if (!streamUrl.isNullOrEmpty()) {
+                val actualGenre = ProviderNormalizer.resolveTrackGenre(requestedGenre, title, displayArtist, albumName, subtitleMeta)
+                val detectedLanguage = ProviderNormalizer.detectTrackLanguage(
+                    explicitLanguage = rawSongLang.ifEmpty { null },
+                    title = title,
+                    artist = displayArtist,
+                    album = albumName
+                )
+                val coverColors = ProviderNormalizer.generateGradientForTrack(actualGenre, title, displayArtist)
+                results.add(
+                    Track(
+                        id = id,
+                        title = title,
+                        artist = displayArtist,
+                        genre = actualGenre,
+                        durationSeconds = realDurationSec,
+                        previewUrl = streamUrl,
+                        coverGradient = coverColors,
+                        glowColor = coverColors.first(),
+                        artworkUrl = artworkUrl,
+                        provider = MusicProvider.JIOSAAVN,
+                        album = albumName,
+                        language = detectedLanguage,
+                        artists = separatedArtists
                     )
-                    val fallbackVlink = ProviderNormalizer.normalizeHttpsUrl(
-                        moreInfo?.optString("vlink")?.takeIf { it.startsWith("http") }
-                    )
-                    val streamUrl = highQualityStream ?: fallbackVlink
-                    val realDurationSec = moreInfo?.optString("duration")?.toIntOrNull()
-                        ?: item.optString("duration")?.toIntOrNull()
-                        ?: 0
+                )
+            }
+        }
+        return results
+    }
 
-                    if (!streamUrl.isNullOrEmpty()) {
-                        val actualGenre = ProviderNormalizer.resolveTrackGenre(genre, title, displayArtist, albumName, subtitleMeta)
-                        val detectedLanguage = ProviderNormalizer.detectTrackLanguage(
-                            explicitLanguage = rawSongLang,
-                            title = title,
-                            artist = displayArtist,
-                            album = albumName
-                        )
-                        val coverColors = ProviderNormalizer.generateGradientForTrack(actualGenre, title, displayArtist)
-                        results.add(
-                            Track(
-                                id = id,
-                                title = title,
-                                artist = displayArtist,
-                                genre = actualGenre,
-                                durationSeconds = realDurationSec,
-                                bpm = null,
-                                musicalKey = null,
-                                previewUrl = streamUrl,
-                                coverGradient = coverColors,
-                                glowColor = coverColors.first(),
-                                artworkUrl = artworkUrl,
-                                provider = MusicProvider.JIOSAAVN,
-                                album = albumName,
-                                language = detectedLanguage,
-                                artists = separatedArtists
-                            )
-                        )
-                    }
+    internal fun isEligibleDiscoveryTrack(
+        title: String,
+        artist: String,
+        album: String,
+        durationSec: Int,
+        playCount: Long?,
+        releaseDateStr: String,
+        today: LocalDate = LocalDate.now()
+    ): Boolean {
+        if (ProviderNormalizer.isLowQualityOrMixTrack(title, artist, album, durationSec)) {
+            return false
+        }
+        // Reject ultra-low-play obscure/AI uploads when play count is provided
+        if (playCount != null && playCount < 25_000L) {
+            return false
+        }
+        // Reject brand-new uploads (< 5 days old) unless they already broke out to 250k+ plays
+        if (releaseDateStr.length >= 10) {
+            val parsedDate = runCatching { LocalDate.parse(releaseDateStr.take(10)) }.getOrNull()
+            if (parsedDate != null) {
+                val ageDays = ChronoUnit.DAYS.between(parsedDate, today)
+                if (ageDays in 0L..4L && (playCount == null || playCount < 250_000L)) {
+                    return false
                 }
             }
-        } catch (e: Exception) {
-            lastError = "Internal catalog error (JioSaavn): ${e.localizedMessage ?: "unknown failure"}"
         }
-
-        val finalTracks = results.distinctBy { it.id }.take(limit)
-        if (finalTracks.isNotEmpty()) {
-            rateGuard.putCached(cacheKey, finalTracks)
-        }
-        return ProviderFetchResult(
-            tracks = finalTracks,
-            errorMessage = if (finalTracks.isEmpty()) lastError else null,
-            warningMessage = lastWarning
-        )
+        return true
     }
 
     internal fun upgradeSaavnArtworkUrl(rawUrl: String): String? {
@@ -219,15 +348,15 @@ object JioSaavnProvider : MusicProviderClient {
             val decodedBytes = Base64.getDecoder().decode(encryptedBase64.trim())
             val decrypted = String(cipher.doFinal(decodedBytes), StandardCharsets.UTF_8).trim()
             if (!decrypted.startsWith("http")) return null
-            val targetSuffix = if (has320Kbps) "_320.mp4" else "_160.mp4"
-            val highQuality = decrypted.replace(Regex("_\\d+\\.mp4$"), targetSuffix)
+            // Cap JioSaavn preview stream bitrate at 160kbps so 30s previews never fetch 320kbps full files
+            val highQuality = decrypted.replace(Regex("_\\d+\\.mp4$"), "_160.mp4")
             ProviderNormalizer.normalizeHttpsUrl(highQuality)
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun extractJioSaavnArtists(moreInfo: org.json.JSONObject?, subtitleFallback: String): String {
+    private fun extractJioSaavnArtists(moreInfo: JSONObject?, subtitleFallback: String): String {
         val artistMap = moreInfo?.optJSONObject("artistMap")
         val primaryArray = artistMap?.optJSONArray("primary_artists")
         if (primaryArray != null && primaryArray.length() > 0) {

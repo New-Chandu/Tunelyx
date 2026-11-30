@@ -1,7 +1,6 @@
 ﻿package com.chandyou.tunelyx.ui.components
 
 import android.view.HapticFeedbackConstants
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -10,11 +9,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,15 +31,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.rounded.BookmarkAdd
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,19 +39,16 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
@@ -85,19 +68,15 @@ import coil.request.SuccessResult
 import com.chandyou.tunelyx.model.SwipeDirection
 import com.chandyou.tunelyx.model.Track
 import com.chandyou.tunelyx.ui.animations.DiscoverTabButton
-import com.chandyou.tunelyx.ui.animations.ElasticLikeButton
 import com.chandyou.tunelyx.ui.animations.LibraryTabButton
 import com.chandyou.tunelyx.ui.animations.LikePlayPauseMode
 import com.chandyou.tunelyx.ui.animations.MorphLikePlayPauseButton
-import com.chandyou.tunelyx.ui.animations.MorphPlayPauseButton
 import com.chandyou.tunelyx.ui.animations.MusicInteractionPalette
 import com.chandyou.tunelyx.ui.animations.YouTabButton
 import com.chandyou.tunelyx.ui.theme.ArtworkAmbientHelper
 import com.chandyou.tunelyx.ui.theme.SpotifyGreen
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private enum class DockUpperMode {
@@ -108,8 +87,8 @@ private enum class DockUpperMode {
 
 /**
  * Unified adaptive floating dock integrating the discovery/mini-player tray (extending cleanly
- * underneath the nav bar corners), the 66.dp white rounded navigation capsule in front,
- * shared-element Discover <-> Library Like <-> Play/Pause coordination, and bottom-sheet slide for Account.
+ * underneath the nav bar corners), the 66.dp rounded navigation capsule in front, and
+ * leaf-scoped drag feedback collection so 120Hz card drags never recompose the entire dock.
  */
 @Composable
 fun ImmersiveDock(
@@ -118,8 +97,6 @@ fun ImmersiveDock(
     activeTrack: Track?,
     isPlaying: Boolean,
     hasActiveAudioSession: Boolean,
-    activeDragDirection: SwipeDirection? = null,
-    dragIntensity: Float = 0f,
     activeDragDirectionFlow: StateFlow<SwipeDirection?>? = null,
     dragIntensityFlow: StateFlow<Float>? = null,
     canUndo: Boolean,
@@ -129,33 +106,28 @@ fun ImmersiveDock(
     onActionSkip: () -> Unit,
     onActionBookmark: () -> Unit,
     onActionLike: () -> Unit,
-    onResumeAudio: () -> Unit,
     onMiniPlayerTogglePlayPause: () -> Unit,
     showLabels: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    val currentDragDirection = activeDragDirectionFlow?.collectAsState()?.value ?: activeDragDirection
-    val currentDragIntensity = dragIntensityFlow?.collectAsState()?.value ?: dragIntensity
     val colors = TunelyxTheme.colors
     val context = LocalContext.current
-    val view = LocalView.current
     val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
     val reducedMotion = remember(context) { ArtworkAmbientHelper.isReducedMotionEnabled(context) }
 
+    // Keep MINI_PLAYER visible on Library/You whenever a track session is active (even while paused)
     val upperMode = when {
         currentTab == MainTab.DISCOVER -> DockUpperMode.DISCOVER_ACTIONS
-        (currentTab == MainTab.LIBRARY || currentTab == MainTab.YOU) && activeTrack != null && isPlaying -> DockUpperMode.MINI_PLAYER
+        (currentTab == MainTab.LIBRARY || currentTab == MainTab.YOU) && activeTrack != null && (isPlaying || hasActiveAudioSession) ->
+            DockUpperMode.MINI_PLAYER
         else -> DockUpperMode.COLLAPSED
     }
 
-    // Track last non-collapsed content mode so exiting/entering You slides cleanly as an intact sheet
     var lastExpandedMode by remember { mutableStateOf(DockUpperMode.DISCOVER_ACTIONS) }
     if (upperMode != DockUpperMode.COLLAPSED) {
         lastExpandedMode = upperMode
     }
 
-    // Dynamic cached ambient color extraction from current active album artwork
     var extractedAmbientColor by remember(activeTrack?.id) {
         mutableStateOf(ArtworkAmbientHelper.getCachedColor(activeTrack?.artworkUrl))
     }
@@ -172,6 +144,7 @@ fun ImmersiveDock(
         }
         val req = ImageRequest.Builder(context)
             .data(url)
+            .size(120)
             .allowHardware(false)
             .build()
         val result = context.imageLoader.execute(req)
@@ -209,16 +182,14 @@ fun ImmersiveDock(
 
     val navHeight = 66.dp
     val navCornerRadius = 30.dp
-    val trayBottomExtension = 16.dp // Keeps bottom corners hidden well behind the opaque 66.dp white nav pill
+    val trayBottomExtension = 16.dp
 
-    // 1. You bottom-sheet vertical slide progress (1f = expanded sheet above nav, 0f = tucked beneath nav)
     val traySheetProgress by animateFloatAsState(
         targetValue = if (upperMode == DockUpperMode.COLLAPSED) 0f else 1f,
         animationSpec = if (reducedMotion) snap() else tween(durationMillis = 330, easing = FastOutSlowInEasing),
         label = "traySheetProgress"
     )
 
-    // 2. Discover <-> Library bi-directional coordinated morph progress (0f = Discover Actions, 1f = Library Mini-Player)
     val playerMorph by animateFloatAsState(
         targetValue = if (lastExpandedMode == DockUpperMode.MINI_PLAYER) 1f else 0f,
         animationSpec = if (reducedMotion) snap() else tween(durationMillis = 420, easing = FastOutSlowInEasing),
@@ -235,7 +206,7 @@ fun ImmersiveDock(
         modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.BottomCenter
     ) {
-        // A. CLIPPED SHEET HOST FOR UPPER TRAY (Sits behind zIndex 2f nav capsule; bottom clipped cleanly at 16.dp)
+        // A. CLIPPED SHEET HOST FOR UPPER TRAY
         if (traySheetProgress > 0.005f) {
             val trayShape = RoundedCornerShape(
                 topStart = navCornerRadius,
@@ -263,7 +234,6 @@ fun ImmersiveDock(
                         .fillMaxWidth()
                         .height(trayHeight)
                         .graphicsLayer {
-                            // Slide straight down under the white nav capsule like a bottom sheet
                             val fullSlidePx = (trayHeight + trayBottomExtension).toPx()
                             translationY = fullSlidePx * (1f - traySheetProgress)
                             alpha = (traySheetProgress * 1.15f).coerceIn(0f, 1f)
@@ -284,7 +254,6 @@ fun ImmersiveDock(
                             )
                         )
                         .border(1.dp, trayBorderColor, trayShape)
-                        // Bottom 50.dp extends behind the overlapping 66.dp white nav capsule so outer sides merge cleanly
                         .padding(top = 6.dp, bottom = 50.dp, start = 14.dp, end = 14.dp)
                 ) {
                     val neutralBtnBg = if (colors.isDark) Color(0x24FFFFFF) else Color(0x140E2A1F)
@@ -304,39 +273,28 @@ fun ImmersiveDock(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
-                        // 1. Outer 4 Discover Action Buttons (fade + shrink cleanly away as Like glides right, reverse on return)
                         val outerAlpha = (1f - playerMorph * 2.1f).coerceIn(0f, 1f)
                         val outerScale = 1f - 0.24f * (1f - outerAlpha)
                         if (outerAlpha > 0.01f) {
-                            DiscoveryActionButtonRow(
-                                currentTrack = activeTrack,
-                                activeDragDirection = currentDragDirection,
-                                dragIntensity = currentDragIntensity,
+                            ImmersiveDiscoverOuterRow(
+                                activeTrack = activeTrack,
+                                activeDragDirectionFlow = activeDragDirectionFlow,
+                                dragIntensityFlow = dragIntensityFlow,
                                 canUndo = canUndo,
-                                isPlaying = isPlaying,
                                 isHapticEnabled = isHapticEnabled,
-                                neutralButtonBg = neutralBtnBg,
-                                neutralButtonBorder = Color.Transparent,
-                                neutralIconTint = neutralTint,
-                                likeFillColor = likeBg,
-                                likeContentTint = likeContent,
-                                centerButtonSizeDp = 48,
-                                secondaryButtonSizeDp = 42,
-                                undoButtonSizeDp = 42,
-                                bookmarkIcon = Icons.Rounded.BookmarkAdd,
-                                showCenterButton = false,
-                                outerButtonsAlpha = outerAlpha,
-                                outerButtonsScale = outerScale,
+                                neutralBtnBg = neutralBtnBg,
+                                neutralTint = neutralTint,
+                                likeBg = likeBg,
+                                outerAlpha = outerAlpha,
+                                outerScale = outerScale,
                                 onActionUndo = onActionUndo,
                                 onActionDislike = onActionDislike,
                                 onActionSkip = onActionSkip,
                                 onActionBookmark = onActionBookmark,
-                                onActionLike = onActionLike,
-                                onResumeAudio = onResumeAudio
+                                onActionLike = onActionLike
                             )
                         }
 
-                        // 2. Mini-Player Metadata (Artwork, Title, Artist sliding smoothly in from left / back out left on return)
                         val metaProgress = ((playerMorph - 0.12f) / 0.88f).coerceIn(0f, 1f)
                         if (metaProgress > 0.01f && activeTrack != null) {
                             val slideOffsetPx = with(density) { (-40.dp).toPx() * (1f - metaProgress) }
@@ -355,95 +313,27 @@ fun ImmersiveDock(
                             )
                         }
 
-                        // 3. Shared-Element Primary Green Circle (Glides smoothly Center 48.dp Like <-> Right 36.dp Play/Pause)
-                        val buttonSize = lerp(48.dp, 36.dp, playerMorph)
-                        val iconSize = lerp(22.dp, 18.dp, playerMorph)
-                        val isPlayerMode = playerMorph >= 0.5f
-
-                        val interactionSource = remember { MutableInteractionSource() }
-                        val isPressed by interactionSource.collectIsPressedAsState()
-
-                        val isLikeDragActive = !isPlayerMode && currentDragDirection == SwipeDirection.LIKE
-                        val dragScale by animateFloatAsState(
-                            targetValue = if (isLikeDragActive) 1f + 0.22f * currentDragIntensity else 1.0f,
-                            animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow),
-                            label = "sharedCircleDragScale"
+                        ImmersiveSharedPrimaryButton(
+                            activeTrack = activeTrack,
+                            playerMorph = playerMorph,
+                            isPlaying = isPlaying,
+                            hasActiveAudioSession = hasActiveAudioSession,
+                            isHapticEnabled = isHapticEnabled,
+                            reducedMotion = reducedMotion,
+                            likeBg = likeBg,
+                            likeContent = likeContent,
+                            activeDragDirectionFlow = activeDragDirectionFlow,
+                            dragIntensityFlow = dragIntensityFlow,
+                            onActionLike = onActionLike,
+                            onMiniPlayerTogglePlayPause = onMiniPlayerTogglePlayPause,
+                            modifier = Modifier.align(Alignment.CenterStart)
                         )
-                        val pressScale by animateFloatAsState(
-                            targetValue = if (isPressed) 0.90f else 1.0f,
-                            animationSpec = if (reducedMotion) snap() else spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessHigh),
-                            label = "sharedCirclePressScale"
-                        )
-
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterStart)
-                                .layout { measurable, constraints ->
-                                    val placeable = measurable.measure(constraints)
-                                    val containerWidth = constraints.maxWidth
-                                    val centerLeftX = (containerWidth - placeable.width) / 2f
-                                    val rightLeftX = (containerWidth - placeable.width).toFloat()
-                                    val targetX = (centerLeftX * (1f - playerMorph) + rightLeftX * playerMorph).roundToInt()
-                                    layout(placeable.width, placeable.height) {
-                                        placeable.placeRelative(targetX, 0)
-                                    }
-                                }
-                                .scale(dragScale * pressScale)
-                                .size(buttonSize)
-                                .shadow(
-                                    elevation = if (isLikeDragActive) 14.dp else 5.dp,
-                                    shape = CircleShape,
-                                    spotColor = colors.accentGreenGlow
-                                )
-                                .clip(CircleShape)
-                                .background(likeBg),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            val currentMode = if (isPlayerMode) {
-                                if (isPlaying && hasActiveAudioSession) LikePlayPauseMode.PAUSE else LikePlayPauseMode.PLAY
-                            } else {
-                                LikePlayPauseMode.HEART
-                            }
-
-                            MorphLikePlayPauseButton(
-                                mode = currentMode,
-                                isLiked = isLikeDragActive,
-                                onClick = {
-                                    if (isPlayerMode) {
-                                        if (isHapticEnabled) {
-                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                        }
-                                        onMiniPlayerTogglePlayPause()
-                                    } else if (isPlaying || activeTrack == null) {
-                                        if (activeTrack != null) {
-                                            if (isHapticEnabled) {
-                                                view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                                            }
-                                            onActionLike()
-                                        }
-                                    } else {
-                                        if (isHapticEnabled) {
-                                            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                        }
-                                        onResumeAudio()
-                                    }
-                                },
-                                touchSize = buttonSize,
-                                iconSize = iconSize,
-                                palette = MusicInteractionPalette(
-                                    active = likeContent,
-                                    inactive = likeContent,
-                                    ripple = colors.accentGreenGlow,
-                                    cutoutContrast = colors.bgBase
-                                )
-                            )
-                        }
                     }
                 }
             }
         }
 
-        // B. LOWER NAVIGATION CAPSULE (Adapts cleanly to Light white or Dark elevated charcoal surfaces)
+        // B. LOWER NAVIGATION CAPSULE
         Box(
             modifier = Modifier
                 .zIndex(2f)
@@ -502,7 +392,6 @@ fun ImmersiveDock(
                     label = "immersiveNavPillIndex"
                 )
 
-                // Soft mint concentric active destination capsule
                 Box(
                     modifier = Modifier
                         .offset {
@@ -556,6 +445,148 @@ fun ImmersiveDock(
 }
 
 @Composable
+private fun ImmersiveDiscoverOuterRow(
+    activeTrack: Track?,
+    activeDragDirectionFlow: StateFlow<SwipeDirection?>?,
+    dragIntensityFlow: StateFlow<Float>?,
+    canUndo: Boolean,
+    isHapticEnabled: Boolean,
+    neutralBtnBg: Color,
+    neutralTint: Color,
+    likeBg: Color,
+    outerAlpha: Float,
+    outerScale: Float,
+    onActionUndo: () -> Unit,
+    onActionDislike: () -> Unit,
+    onActionSkip: () -> Unit,
+    onActionBookmark: () -> Unit,
+    onActionLike: () -> Unit
+) {
+    val dragDir = activeDragDirectionFlow?.collectAsState()?.value
+    val dragIntensity = dragIntensityFlow?.collectAsState()?.value ?: 0f
+
+    DiscoveryActionButtonRow(
+        currentTrack = activeTrack,
+        activeDragDirection = dragDir,
+        dragIntensity = dragIntensity,
+        canUndo = canUndo,
+        isHapticEnabled = isHapticEnabled,
+        neutralButtonBg = neutralBtnBg,
+        neutralButtonBorder = Color.Transparent,
+        neutralIconTint = neutralTint,
+        likeFillColor = likeBg,
+        centerButtonSizeDp = 48,
+        secondaryButtonSizeDp = 42,
+        undoButtonSizeDp = 42,
+        showCenterButton = false,
+        outerButtonsAlpha = outerAlpha,
+        outerButtonsScale = outerScale,
+        onActionUndo = onActionUndo,
+        onActionDislike = onActionDislike,
+        onActionSkip = onActionSkip,
+        onActionBookmark = onActionBookmark,
+        onActionLike = onActionLike
+    )
+}
+
+@Composable
+private fun ImmersiveSharedPrimaryButton(
+    activeTrack: Track?,
+    playerMorph: Float,
+    isPlaying: Boolean,
+    hasActiveAudioSession: Boolean,
+    isHapticEnabled: Boolean,
+    reducedMotion: Boolean,
+    likeBg: Color,
+    likeContent: Color,
+    activeDragDirectionFlow: StateFlow<SwipeDirection?>?,
+    dragIntensityFlow: StateFlow<Float>?,
+    onActionLike: () -> Unit,
+    onMiniPlayerTogglePlayPause: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = TunelyxTheme.colors
+    val view = LocalView.current
+    val dragDir = activeDragDirectionFlow?.collectAsState()?.value
+    val dragIntensity = dragIntensityFlow?.collectAsState()?.value ?: 0f
+
+    val buttonSize = lerp(48.dp, 36.dp, playerMorph)
+    val iconSize = lerp(22.dp, 18.dp, playerMorph)
+    val isPlayerMode = playerMorph >= 0.5f
+
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    val isLikeDragActive = !isPlayerMode && dragDir == SwipeDirection.LIKE
+    val dragScale by animateFloatAsState(
+        targetValue = if (isLikeDragActive) 1f + 0.22f * dragIntensity else 1.0f,
+        animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow),
+        label = "sharedCircleDragScale"
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.90f else 1.0f,
+        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessHigh),
+        label = "sharedCirclePressScale"
+    )
+
+    Box(
+        modifier = modifier
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                val containerWidth = constraints.maxWidth
+                val centerLeftX = (containerWidth - placeable.width) / 2f
+                val rightLeftX = (containerWidth - placeable.width).toFloat()
+                val targetX = (centerLeftX * (1f - playerMorph) + rightLeftX * playerMorph).roundToInt()
+                layout(placeable.width, placeable.height) {
+                    placeable.placeRelative(targetX, 0)
+                }
+            }
+            .scale(dragScale * pressScale)
+            .size(buttonSize)
+            .shadow(
+                elevation = if (isLikeDragActive) 14.dp else 5.dp,
+                shape = CircleShape,
+                spotColor = colors.accentGreenGlow
+            )
+            .clip(CircleShape)
+            .background(likeBg),
+        contentAlignment = Alignment.Center
+    ) {
+        val currentMode = if (isPlayerMode) {
+            if (isPlaying && hasActiveAudioSession) LikePlayPauseMode.PAUSE else LikePlayPauseMode.PLAY
+        } else {
+            LikePlayPauseMode.HEART
+        }
+
+        MorphLikePlayPauseButton(
+            mode = currentMode,
+            isLiked = isLikeDragActive,
+            onClick = {
+                if (isPlayerMode) {
+                    if (isHapticEnabled) {
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    }
+                    onMiniPlayerTogglePlayPause()
+                } else if (activeTrack != null) {
+                    if (isHapticEnabled) {
+                        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                    }
+                    onActionLike()
+                }
+            },
+            touchSize = buttonSize,
+            iconSize = iconSize,
+            palette = MusicInteractionPalette(
+                active = likeContent,
+                inactive = likeContent,
+                ripple = colors.accentGreenGlow,
+                cutoutContrast = colors.bgBase
+            )
+        )
+    }
+}
+
+@Composable
 private fun ImmersiveMiniPlayerMeta(
     track: Track,
     isDark: Boolean,
@@ -568,7 +599,7 @@ private fun ImmersiveMiniPlayerMeta(
         track.artworkUrl?.let { url ->
             ImageRequest.Builder(context)
                 .data(url)
-                .allowHardware(false)
+                .size(128)
                 .crossfade(false)
                 .build()
         }
@@ -578,7 +609,6 @@ private fun ImmersiveMiniPlayerMeta(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Artwork thumbnail emerging smoothly from the left
         Box(
             modifier = Modifier
                 .size(40.dp)
@@ -599,13 +629,13 @@ private fun ImmersiveMiniPlayerMeta(
 
         Spacer(modifier = Modifier.width(10.dp))
 
-        // Strictly Title + Artist only (zero extra metadata or progress bar)
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(1.dp)
         ) {
             Text(
                 text = track.title,
+                style = MaterialTheme.typography.labelLarge,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
                 color = textPrimary,
@@ -614,6 +644,7 @@ private fun ImmersiveMiniPlayerMeta(
             )
             Text(
                 text = track.displayArtists().joinToString(", "),
+                style = MaterialTheme.typography.labelSmall,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 color = textSecondary,
@@ -701,6 +732,7 @@ private fun ImmersiveNavItem(
             if (showLabels) {
                 Text(
                     text = label,
+                    style = MaterialTheme.typography.labelSmall,
                     fontSize = 11.sp,
                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (isSelected) activeLabelTint else inactiveTint,

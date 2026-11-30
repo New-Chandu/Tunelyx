@@ -9,16 +9,34 @@ enum class Genre(val displayName: String, val baseColor: Color) {
     DANCE("Party & Dance", Color(0xFF06B6D4)),
     ACOUSTIC("Acoustic & Sufi", Color(0xFF8B5CF6)),
     RETRO("Retro 90s", Color(0xFF10B981)),
-    PUNJABI("Punjabi Hits", Color(0xFF3B82F6))
-}
+    PUNJABI("Punjabi Hits", Color(0xFF3B82F6)),
+    ENGLISH_POP("Pop", Color(0xFFF43F5E)),
+    ROCK("Rock", Color(0xFFEF4444)),
+    RNB("R&B & Soul", Color(0xFFA855F7)),
+    HARYANVI("Haryanvi", Color(0xFFF59E0B)),
+    DESI_FOLK("Desi Folk", Color(0xFF14B8A6));
 
-enum class Mood(val displayName: String, val associatedGenres: List<Genre>, val queryHint: String) {
-    ALL("All", Genre.entries, "trending hits"),
-    FOCUS("Focus", listOf(Genre.ACOUSTIC, Genre.INDIE), "focus acoustic peaceful"),
-    PARTY("Party", listOf(Genre.DANCE, Genre.HIPHOP, Genre.PUNJABI), "party dance club remix"),
-    CHILL("Chill", listOf(Genre.INDIE, Genre.ACOUSTIC), "chill lo-fi acoustic"),
-    NIGHT_DRIVE("Night Drive", listOf(Genre.HIPHOP, Genre.BOLLYWOOD, Genre.INDIE), "night drive late night beats"),
-    WORKOUT("Workout", listOf(Genre.PUNJABI, Genre.HIPHOP, Genre.DANCE), "workout gym bass fitness")
+    companion object {
+        fun supportedForLanguages(languages: Set<String>): List<Genre> {
+            val normalized = languages.map { it.trim().lowercase() }.toSet()
+            if (normalized.isEmpty()) return entries.toList()
+
+            val result = LinkedHashSet<Genre>()
+            if (normalized.contains("hindi")) {
+                result.addAll(listOf(BOLLYWOOD, HIPHOP, DANCE, ACOUSTIC, INDIE, RETRO, PUNJABI))
+            }
+            if (normalized.contains("english")) {
+                result.addAll(listOf(ENGLISH_POP, ROCK, RNB, HIPHOP, INDIE, DANCE))
+            }
+            if (normalized.contains("punjabi")) {
+                result.addAll(listOf(PUNJABI, DESI_FOLK, HIPHOP, DANCE, ACOUSTIC))
+            }
+            if (normalized.contains("haryanvi")) {
+                result.addAll(listOf(HARYANVI, DESI_FOLK, HIPHOP, DANCE))
+            }
+            return if (result.isNotEmpty()) result.toList() else entries.toList()
+        }
+    }
 }
 
 enum class SwipeDirection {
@@ -28,10 +46,20 @@ enum class SwipeDirection {
     SKIP_NEUTRAL
 }
 
-enum class SaveTarget(val displayName: String, val subtitle: String) {
-    LIKED("Liked Songs", "Saved directly to your Liked collection"),
-    BOOKMARKS("Bookmarks", "Saved to your Bookmarked collection")
+enum class TrackStyle(val displayName: String) {
+    ROMANTIC("Romantic"),
+    ACOUSTIC_CHILL("Acoustic & Chill"),
+    UPBEAT_DANCE("Upbeat & Dance"),
+    HIPHOP_RAP("Hip Hop & Rap"),
+    INDIE_ALT("Indie & Alt"),
+    RETRO_CLASSIC("Retro Classic")
 }
+
+data class ListenContext(
+    val listenedMs: Long = 0L,
+    val didScrub: Boolean = false,
+    val loopCount: Int = 0
+)
 
 enum class HapticIntensity(val displayName: String, val level: Int) {
     LITE("Lite", 1),
@@ -45,35 +73,57 @@ enum class HapticIntensity(val displayName: String, val level: Int) {
     }
 }
 
-enum class MusicProvider(val displayName: String, val description: String, val badge: String) {
-    JIOSAAVN("JioSaavn", "Deep Bollywood, Hindi Indie, Punjabi & Desi Hip Hop", "Best for Hindi"),
-    ITUNES("iTunes", "Official 30s AAC preview clips & Global Catalog", "Apple Preview"),
-    YOUTUBE_MUSIC("YT Music", "Official & indie tracks from YouTube Music", "Broad Catalog");
+enum class PreloadMode(val displayName: String) {
+    ALWAYS("Always"),
+    WIFI_ONLY("Wi-Fi Only"),
+    OFF("Off")
+}
+
+enum class StreamBufferPreset(
+    val displayName: String,
+    val minBufferMs: Int,
+    val maxBufferMs: Int,
+    val playbackStartMs: Int,
+    val rebufferMs: Int
+) {
+    COMPACT("Compact", 1000, 6000, 200, 400),
+    BALANCED("Normal", 1500, 12000, 250, 500),
+    LARGE("Large", 2500, 22000, 350, 750)
+}
+
+enum class SleepTimerOption(val displayName: String, val durationMinutes: Int?) {
+    OFF("Off", null),
+    END_OF_PREVIEW("After Preview", 0),
+    MIN_15("15m", 15),
+    MIN_30("30m", 30),
+    MIN_60("60m", 60)
+}
+
+enum class MusicProvider(val displayName: String) {
+    AUTO("Auto"),
+    JIOSAAVN("JioSaavn"),
+    ITUNES("iTunes"),
+    YOUTUBE_MUSIC("YT Music");
 
     /**
      * Returns only the discover filter genres reliably supported by this provider
      * for the active user language selection.
      */
     fun supportedGenres(languages: Set<String> = setOf("Hindi")): List<Genre> {
-        val isEnglishOnly = languages.size == 1 && languages.any { it.equals("English", ignoreCase = true) }
-        val base = when (this) {
-            JIOSAAVN -> listOf(
-                Genre.BOLLYWOOD, Genre.HIPHOP, Genre.DANCE,
-                Genre.PUNJABI, Genre.ACOUSTIC, Genre.INDIE, Genre.RETRO
-            )
-            ITUNES -> listOf(
-                Genre.BOLLYWOOD, Genre.HIPHOP, Genre.DANCE, Genre.PUNJABI
-            )
-            YOUTUBE_MUSIC -> listOf(
-                Genre.BOLLYWOOD, Genre.HIPHOP, Genre.DANCE,
-                Genre.PUNJABI, Genre.ACOUSTIC, Genre.INDIE, Genre.RETRO
+        val langSupported = Genre.supportedForLanguages(languages)
+        val providerSupported = when (this) {
+            AUTO, JIOSAAVN, YOUTUBE_MUSIC -> Genre.entries.toSet()
+            ITUNES -> setOf(
+                Genre.BOLLYWOOD, Genre.HIPHOP, Genre.DANCE, Genre.PUNJABI,
+                Genre.ENGLISH_POP, Genre.ROCK, Genre.RNB, Genre.HARYANVI
             )
         }
-        return if (isEnglishOnly) {
-            base.filter { it != Genre.BOLLYWOOD && it != Genre.PUNJABI && it != Genre.RETRO }
-        } else {
-            base
-        }
+        return langSupported.filter { providerSupported.contains(it) }
+            .ifEmpty { langSupported.take(3) }
+    }
+
+    companion object {
+        val selectableSources: List<MusicProvider> = listOf(JIOSAAVN, ITUNES, YOUTUBE_MUSIC)
     }
 }
 
@@ -83,8 +133,6 @@ data class Track(
     val artist: String,
     val genre: Genre,
     val durationSeconds: Int = 0,
-    val bpm: Int? = null,
-    val musicalKey: String? = null,
     val previewUrl: String? = null,
     val coverGradient: List<Color>,
     val glowColor: Color,
@@ -133,7 +181,7 @@ data class Track(
     fun platformShareUrl(): String {
         return when (provider) {
             MusicProvider.YOUTUBE_MUSIC -> {
-                val vid = id.removePrefix("yt_")
+                val vid = id.removePrefix("ytm_").removePrefix("yt_")
                 "https://music.youtube.com/watch?v=$vid"
             }
             MusicProvider.ITUNES -> {
@@ -143,6 +191,10 @@ data class Track(
             MusicProvider.JIOSAAVN -> {
                 val cleanSlug = title.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
                 "https://www.jiosaavn.com/song/$cleanSlug/$id"
+            }
+            MusicProvider.AUTO -> {
+                val encoded = java.net.URLEncoder.encode("$title $artist", "UTF-8")
+                "https://music.youtube.com/search?q=$encoded"
             }
         }
     }
@@ -170,8 +222,6 @@ data class HistoryRecord(
             artist = artist.ifEmpty { "Unknown Artist" },
             genre = genre,
             durationSeconds = 0,
-            bpm = null,
-            musicalKey = null,
             previewUrl = previewUrl,
             coverGradient = listOf(genre.baseColor, genre.baseColor.copy(alpha = 0.7f)),
             glowColor = genre.baseColor,
@@ -192,7 +242,8 @@ fun formatDuration(seconds: Int): String {
 }
 
 private val FEAT_TITLE_REGEX = Regex("\\s*[\\(\\[]\\s*(?:feat\\.?|ft\\.?|with)\\s+([^\\)\\]]+)[\\)\\]]", RegexOption.IGNORE_CASE)
-private val ARTIST_SPLIT_REGEX = Regex("\\s*(?:,|&|/|\\||;|\\bfeat\\.(?=\\s|$)|\\bfeat\\b|\\bft\\.(?=\\s|$)|\\bft\\b|\\bwith\\b|\\bx\\b)\\s*", RegexOption.IGNORE_CASE)
+// Require following non-whitespace on `x` so artist names ending in "X" (e.g. "Lil Nas X") stay intact while "A x B" still splits
+private val ARTIST_SPLIT_REGEX = Regex("\\s*(?:,|&|/|\\||;|\\bfeat\\.(?=\\s|$)|\\bfeat\\b|\\bft\\.(?=\\s|$)|\\bft\\b|\\bwith\\b|(?<=\\S)\\s+[xX\u00D7]\\s+(?=\\S))\\s*", RegexOption.IGNORE_CASE)
 private val BRACKET_PAREN_REGEX = Regex("\\(.*?\\)")
 private val BRACKET_SQUARE_REGEX = Regex("\\[.*?\\]")
 private val BRACKET_BRACE_REGEX = Regex("\\{.*?\\}")
@@ -236,13 +287,10 @@ fun splitArtistNames(rawArtist: String, rawTitle: String = ""): List<String> {
 
 fun normalizeTitle(title: String): String {
     return title.lowercase()
-        // Strip bracketed text: (From ...), [Remix], {Live}, etc.
         .replace(BRACKET_PAREN_REGEX, "")
         .replace(BRACKET_SQUARE_REGEX, "")
         .replace(BRACKET_BRACE_REGEX, "")
-        // Strip common title suffixes separated by hyphen, pipe, dash, colon
         .replace(TITLE_SUFFIX_REGEX, "")
-        // Strip trailing/leading punctuation but preserve all Unicode letters and digits
         .replace(NON_ALNUM_REGEX, "")
         .trim()
         .replace(MULTI_SPACE_REGEX, " ")
@@ -259,11 +307,20 @@ fun extractPrimaryArtist(artist: String): String {
 }
 
 fun extractArtistTokens(artist: String): Set<String> {
-    return artist.lowercase()
+    val tokens = artist.lowercase()
         .split(ARTIST_TOKEN_SPLIT_REGEX)
         .map { it.replace(NON_TOKEN_CHAR_REGEX, "").trim() }
-        .filter { it.length >= 3 }
+        .filter { it.length >= 2 }
         .toSet()
+    if (tokens.isNotEmpty()) return tokens
+    val fallback = artist.lowercase().replace(NON_TOKEN_CHAR_REGEX, "").trim()
+    return if (fallback.isNotEmpty()) setOf(fallback) else emptySet()
+}
+
+private fun artistsCompatible(tokensA: Set<String>, tokensB: Set<String>): Boolean {
+    if (tokensA.isEmpty() && tokensB.isEmpty()) return true
+    if (tokensA.isEmpty() || tokensB.isEmpty()) return false
+    return tokensA.any { it in tokensB }
 }
 
 /**
@@ -281,10 +338,8 @@ data class SongFingerprint(
         val titleMatch = normTitle == other.normTitle ||
             (normTitle.length >= 4 && other.normTitle.length >= 4 &&
                 (normTitle.contains(other.normTitle) || other.normTitle.contains(normTitle)))
-        if (titleMatch) {
-            if (artistTokens.isEmpty() || other.artistTokens.isEmpty() || artistTokens.any { it in other.artistTokens }) {
-                return true
-            }
+        if (titleMatch && artistsCompatible(artistTokens, other.artistTokens)) {
+            return true
         }
         if (normTitle == other.normTitle && normAlbum.isNotEmpty() && other.normAlbum.isNotEmpty() && normAlbum == other.normAlbum) {
             return true
@@ -325,15 +380,13 @@ fun isSameTrack(titleA: String, artistA: String, titleB: String, artistB: String
     val normB = normalizeTitle(titleB)
     if (normA.isEmpty() || normB.isEmpty()) return false
 
-    // Exact or mutual inclusion check (e.g., "kesariya" and "kesariya audio")
-    val titleMatch = normA == normB || 
+    val titleMatch = normA == normB ||
         (normA.length >= 4 && normB.length >= 4 && (normA.contains(normB) || normB.contains(normA)))
     if (!titleMatch) return false
 
     val tokensA = extractArtistTokens(artistA)
     val tokensB = extractArtistTokens(artistB)
-    if (tokensA.isEmpty() || tokensB.isEmpty()) return true
-    return tokensA.any { it in tokensB }
+    return artistsCompatible(tokensA, tokensB)
 }
 
 data class GenreTrajectoryPoint(
@@ -344,8 +397,7 @@ data class GenreTrajectoryPoint(
 data class GenreTrajectory(
     val genre: Genre,
     val points: List<GenreTrajectoryPoint>,
-    val delta: Int,
-    val momentumWord: String
+    val delta: Int
 )
 
 data class ArtistAffinity(
@@ -379,6 +431,24 @@ data class ActiveDayStat(
     val savedCount: Int
 )
 
+data class ActivityDayPoint(
+    val dayLabel: String,
+    val likedCount: Int,
+    val skippedCount: Int,
+    val dislikedCount: Int,
+    val savedCount: Int,
+    val discoveredCount: Int
+)
+
+data class ActivityBreakdown(
+    val exploredCount: Int = 0,
+    val likedCount: Int = 0,
+    val bookmarkedCount: Int = 0,
+    val skippedCount: Int = 0,
+    val dislikedCount: Int = 0,
+    val dailyActivity7Days: List<ActivityDayPoint> = emptyList()
+)
+
 data class UserTasteProfile(
     val totalSongsExplored: Int,
     val totalSongsSaved: Int,
@@ -386,5 +456,6 @@ data class UserTasteProfile(
     val topGenres: List<GenreAffinityStat>,
     val topArtists: List<TopArtistStat>,
     val activeDays: List<ActiveDayStat>,
-    val trajectories: List<GenreTrajectory>
+    val trajectories: List<GenreTrajectory>,
+    val activityBreakdown: ActivityBreakdown = ActivityBreakdown()
 )

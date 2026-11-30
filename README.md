@@ -20,12 +20,13 @@ A native Android music discovery app built with Jetpack Compose and Media3. Tune
 
 ## Features
 
-- **Multi-Service Engine** — Resolves and streams previews across JioSaavn, YouTube Music, Deezer, and iTunes/Apple Music.
-- **Taste Analytics** — Dynamic cubic bezier curves visualize your genre and artist affinities over a rolling 5-day window.
-- **Audio Hygiene** — Suppresses low-effort edits (slowed+reverb, nightcore, sped-up) with toggleable filters for live cuts, acoustic tracks, and remixes.
-- **Custom Blacklist** — Keyword-based track banning and blocked artist management.
-- **AMOLED UI** — True `#000000` pitch black layout, adaptive immersive dock, and customizable accent colors.
-- **Library Portability** — Non-destructive JSON export/import and plain-text (`Song - Artist`) track list parser.
+- **Multi-Service Engine** — Resolves and streams previews across JioSaavn, YouTube Music, and iTunes/Apple Music with automatic connectivity-aware recovery.
+- **Track Search & Radio** — Search tracks directly inside Discover with cross-provider matching, instant preview playback, and artist radio seeding.
+- **Taste Analytics** — Dynamic cubic bezier curves visualize your genre and artist affinities over active listening sessions.
+- **Audio Hygiene** — Word-boundary filters suppress slowed+reverb, nightcore, sped-up, live cuts, acoustic tracks, and remixes.
+- **Custom Blacklist** — Case-insensitive keyword blacklist and blocked artist management.
+- **AMOLED UI** — True `#000000` dark and light themes, adaptive immersive dock, and customizable accent colors.
+- **Library Portability** — Streaming v2 JSON backup export/import, plain-text (`Song - Artist`) import with lazy preview resolution, and GitHub release update checks.
 
 ---
 
@@ -43,20 +44,18 @@ A native Android music discovery app built with Jetpack Compose and Media3. Tune
 git clone https://github.com/new-chandu/tunelyx.git
 cd tunelyx
 
-# Run unit tests
-./gradlew testDebugUnitTest
+# Run unit tests & compile Android instrumented tests
+./gradlew testDebugUnitTest compileDebugAndroidTestKotlin
 
 # Build release APK
 ./gradlew assembleRelease
 ```
-
-Output: `app/build/outputs/apk/release/app-release.apk`
 
 ---
 
 ## Architecture
 
 - **UI:** Jetpack Compose, Material 3, Coil
-- **Audio:** AndroidX Media3 (ExoPlayer) with pre-caching and crossfade
+- **Audio:** AndroidX Media3 (ExoPlayer) with LRU offline preview cache
 - **State:** MVI / MVVM with Coroutines & StateFlow
 - **Storage:** SQLite (`TunelyxDbHelper`) + SharedPreferences

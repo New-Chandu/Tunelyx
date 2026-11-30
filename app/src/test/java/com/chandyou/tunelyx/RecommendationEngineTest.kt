@@ -1,6 +1,11 @@
 ﻿package com.chandyou.tunelyx
 
 import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import com.chandyou.tunelyx.data.ItunesRateLimiter
 import com.chandyou.tunelyx.data.RecommendationEngine
 import com.chandyou.tunelyx.data.TasteProfileCalculator
@@ -13,10 +18,12 @@ import com.chandyou.tunelyx.ui.theme.ArtworkAmbientHelper
 import com.chandyou.tunelyx.model.ArtistAffinity
 import com.chandyou.tunelyx.model.Genre
 import com.chandyou.tunelyx.model.HistoryRecord
+import com.chandyou.tunelyx.model.ListenContext
 import com.chandyou.tunelyx.model.MusicProvider
 import com.chandyou.tunelyx.model.SongFingerprint
 import com.chandyou.tunelyx.model.SwipeDirection
 import com.chandyou.tunelyx.model.Track
+import com.chandyou.tunelyx.model.TrackStyle
 import com.chandyou.tunelyx.model.cleanTrackTitle
 import com.chandyou.tunelyx.model.formatDuration
 import com.chandyou.tunelyx.model.isSameTrack
@@ -189,17 +196,20 @@ class RecommendationEngineTest {
         engine.onTrackInteraction(track, SwipeDirection.LIKE, affinityMap)
         assertEquals(55, affinityMap[Genre.PUNJABI])
 
-        // Dislike interaction decreases genre (-3) and suppresses artist at 3 dislikes or score <= -0.60
+        // Dislike interaction decreases genre (-3) and artist affinity score without hard-hiding the artist
         val badTrack = createSampleTrack(artist = "Random Artist", genre = Genre.PUNJABI)
         engine.onTrackInteraction(badTrack, SwipeDirection.DISLIKE, affinityMap)
         engine.onTrackInteraction(badTrack, SwipeDirection.DISLIKE, affinityMap)
-
-        val scoreAfterTwo = engine.scoreCandidate(badTrack, emptyMap(), setOf("Hindi"), affinityMap, emptyList())
-        assertTrue("Artist should NOT be suppressed after only 2 dislikes under rebalanced threshold", scoreAfterTwo > 0.0)
-
         engine.onTrackInteraction(badTrack, SwipeDirection.DISLIKE, affinityMap)
         val scoreAfterThree = engine.scoreCandidate(badTrack, emptyMap(), setOf("Hindi"), affinityMap, emptyList())
-        assertEquals("Artist should be suppressed after 3 dislikes", -9999.0, scoreAfterThree, 0.001)
+        assertTrue(
+            "3 dislikes lowers score rather than auto-hiding; manual Block Artist controls hard hides",
+            scoreAfterThree > 0.0
+        )
+        assertTrue(
+            "3 dislikes should lower artist score below neutral unseen baseline",
+            (engine.snapshotArtistsForTrack(badTrack).values.firstOrNull()?.score ?: 0.0) < -0.2
+        )
     }
 
     @Test
@@ -418,6 +428,52 @@ class RecommendationEngineTest {
     }
 
     @Test
+    fun itunesIndiaPopAndConciseQueries_preventSingleTrackDropoff() {
+        val detectedForIndiaPop = ProviderNormalizer.detectTrackLanguage(
+            explicitLanguage = null,
+            title = "O Bedardeya",
+            artist = "Unknown Singer",
+            album = "Some Album",
+            extraMeta = "Pop",
+            fallbackCountry = "IN"
+        )
+        assertEquals(null, detectedForIndiaPop)
+        assertTrue(
+            "iTunes India 'Pop' tracks must stay eligible for Hindi users",
+            ProviderNormalizer.matchesLanguageSelection(
+                targetLanguages = setOf("Hindi"),
+                explicitLanguage = detectedForIndiaPop,
+                title = "O Bedardeya",
+                artist = "Unknown Singer",
+                album = "Some Album",
+                genreMeta = "Pop",
+                requestedGenre = Genre.BOLLYWOOD,
+                fallbackCountry = "IN"
+            )
+        )
+
+        val conciseArtistTerm = ProviderNormalizer.getDiverseQueryTerm(
+            genre = Genre.BOLLYWOOD,
+            lang = "Hindi",
+            artistSeed = null,
+            page = 2,
+            concise = true,
+            isColdStart = false,
+            preferredArtists = listOf("Shreya Ghoshal")
+        )
+        assertEquals("Shreya Ghoshal", conciseArtistTerm)
+
+        val conciseGenreTerm = ProviderNormalizer.getDiverseQueryTerm(
+            genre = Genre.DANCE,
+            lang = "Hindi",
+            artistSeed = null,
+            page = 1,
+            concise = true
+        )
+        assertTrue("Concise iTunes term must stay short (got: $conciseGenreTerm)", conciseGenreTerm.split(" ").size <= 3)
+    }
+
+    @Test
     fun jioSaavn_upgradesArtworkResolutionAndAudioBitrate() {
         assertEquals(
             "https://c.saavncdn.com/123/Cover-2024-500x500.jpg",
@@ -428,7 +484,7 @@ class RecommendationEngineTest {
             JioSaavnProvider.upgradeSaavnArtworkUrl("https://c.saavncdn.com/123/Thumb_50x50.webp")
         )
 
-        // Encrypt a known JioSaavn sample URL with DES-ECB key "38346591" to verify decryption & bitrate upgrade
+        // Encrypt a known JioSaavn sample URL with DES-ECB key "38346591" and verify 160kbps preview bitrate cap
         val samplePlain = "http://aac.saavncdn.com/123/abc_96.mp4"
         val cipher = javax.crypto.Cipher.getInstance("DES/ECB/PKCS5Padding")
         val keySpec = javax.crypto.spec.SecretKeySpec("38346591".toByteArray(), "DES")
@@ -436,7 +492,7 @@ class RecommendationEngineTest {
         val encrypted = java.util.Base64.getEncoder().encodeToString(cipher.doFinal(samplePlain.toByteArray()))
 
         assertEquals(
-            "https://aac.saavncdn.com/123/abc_320.mp4",
+            "https://aac.saavncdn.com/123/abc_160.mp4",
             JioSaavnProvider.decryptMediaUrl(encrypted, has320Kbps = true)
         )
         assertEquals(
@@ -918,5 +974,481 @@ class RecommendationEngineTest {
                 assertTrue(pt.score in 10..95)
             }
         }
+    }
+
+    @Test
+    fun wordBoundaryVersionFilters_preserveNormalWordsLikeAliveDiscoverMixtape() {
+        val strictPrefs = FakeUserPreferencesProvider(
+            filterRemix = true,
+            filterAcoustic = true,
+            filterDiffVers = true,
+            filterTrending = true
+        )
+        val strictEngine = RecommendationEngine(strictPrefs)
+
+        val safeAlive = createSampleTrack(id = "s_alive", title = "Alive", artist = "Krewella")
+        val safeDiscover = createSampleTrack(id = "s_disc", title = "Discover Me", artist = "Arijit Singh")
+        val safeMixtape = createSampleTrack(id = "s_mixtape", title = "Sunset Mixtape", artist = "Prateek Kuhad")
+        val remixTrack = createSampleTrack(id = "b_remix", title = "Kesariya (Club Mix)", artist = "Arijit Singh")
+        val acousticTrack = createSampleTrack(id = "b_ac", title = "Tum Hi Ho - Acoustic", artist = "Arijit Singh")
+        val liveTrack = createSampleTrack(id = "b_live", title = "Channa Mereya (Live)", artist = "Arijit Singh")
+
+        assertTrue(strictEngine.scoreCandidate(safeAlive, emptyMap(), setOf("Hindi"), defaultGenreMap, emptyList()) > 0.0)
+        assertTrue(strictEngine.scoreCandidate(safeDiscover, emptyMap(), setOf("Hindi"), defaultGenreMap, emptyList()) > 0.0)
+        assertTrue(strictEngine.scoreCandidate(safeMixtape, emptyMap(), setOf("Hindi"), defaultGenreMap, emptyList()) > 0.0)
+
+        assertEquals(-9999.0, strictEngine.scoreCandidate(remixTrack, emptyMap(), setOf("Hindi"), defaultGenreMap, emptyList()), 0.001)
+        assertEquals(-9999.0, strictEngine.scoreCandidate(acousticTrack, emptyMap(), setOf("Hindi"), defaultGenreMap, emptyList()), 0.001)
+        assertEquals(-9999.0, strictEngine.scoreCandidate(liveTrack, emptyMap(), setOf("Hindi"), defaultGenreMap, emptyList()), 0.001)
+    }
+
+    @Test
+    fun buildDeckFallback_respectsFiltersAndBlockedArtists() {
+        val prefs = FakeUserPreferencesProvider(
+            blockedArtists = setOf("Blocked Artist"),
+            filterRemix = true
+        )
+        val filteredEngine = RecommendationEngine(prefs)
+
+        val candidates = listOf(
+            createSampleTrack(id = "b1", title = "Blocked Song", artist = "Blocked Artist"),
+            createSampleTrack(id = "b2", title = "Track Remix", artist = "Good Artist"),
+            createSampleTrack(id = "ok1", title = "Clean Song", artist = "Arijit Singh")
+        )
+
+        val deck = filteredEngine.buildDeck(
+            candidates = candidates,
+            history = emptyMap(),
+            selectedLanguages = setOf("Hindi"),
+            genreAffinityMap = defaultGenreMap,
+            targetSize = 10
+        )
+
+        assertEquals(1, deck.size)
+        assertEquals("ok1", deck.first().id)
+    }
+
+    @Test
+    fun buildDeck_caseInsensitiveArtistCap_andShortArtistNonCollision() {
+        val lilNasTrack = splitArtistNames("Lil Nas X", "Old Town Road")
+        assertEquals(listOf("Lil Nas X"), lilNasTrack)
+
+        val collabTrack = splitArtistNames("Alan Walker x Ava Max", "Alone, Pt. II")
+        assertEquals(listOf("Alan Walker", "Ava Max"), collabTrack)
+
+        assertFalse(
+            "Short distinct artists like IU and RM must never collapse to wildcard match",
+            isSameTrack("Love", "IU", "Love", "RM")
+        )
+        assertTrue(
+            "Same short 2-char artist must match identically",
+            isSameTrack("Palette", "IU", "Palette (Acoustic)", "IU")
+        )
+
+        val mixedCaseArtists = (1..6).map { idx ->
+            createSampleTrack(
+                id = "mc_$idx",
+                title = "Track $idx",
+                artist = if (idx % 2 == 0) "arijit singh" else "Arijit Singh"
+            )
+        }
+        val deck = engine.buildDeck(
+            candidates = mixedCaseArtists,
+            history = emptyMap(),
+            selectedLanguages = setOf("Hindi"),
+            genreAffinityMap = defaultGenreMap,
+            targetSize = 6
+        )
+        assertTrue("Case variants of same artist must obey max cap of 2", deck.size <= 2)
+    }
+
+    @Test
+    fun revertTrackInteraction_rollsBackGenreAndArtistScores() {
+        val track = createSampleTrack(id = "rev1", artist = "Shreya Ghoshal", genre = Genre.BOLLYWOOD)
+        val aff = mutableMapOf(Genre.BOLLYWOOD to 70)
+
+        engine.onTrackInteraction(track, SwipeDirection.LIKE, aff)
+        assertEquals(73, aff[Genre.BOLLYWOOD])
+        assertTrue(fakePrefs.savedArtistAffinities.containsKey("Shreya Ghoshal"))
+
+        engine.revertTrackInteraction(track, SwipeDirection.LIKE, aff, previousGenreScore = 70)
+        assertEquals(70, aff[Genre.BOLLYWOOD])
+        assertFalse(fakePrefs.savedArtistAffinities.containsKey("Shreya Ghoshal"))
+    }
+
+    @Test(expected = java.io.IOException::class)
+    fun providerHttpClient_readBoundedUtf8_throwsWhenExceedingLimit() {
+        val oversized = ByteArray(128) { 'a'.code.toByte() }
+        com.chandyou.tunelyx.data.providers.ProviderHttpClient.readBoundedUtf8(
+            stream = java.io.ByteArrayInputStream(oversized),
+            maxBytes = 64
+        )
+    }
+
+    @Test
+    fun blockedCollabArtist_isFilteredAcrossAllCreditedArtistsAndQueryPlanner() {
+        val blockedPrefs = FakeUserPreferencesProvider(blockedArtists = setOf("Arijit Singh"))
+        val blockedEngine = RecommendationEngine(blockedPrefs)
+
+        val duetTrack = createSampleTrack(
+            id = "duet_1",
+            title = "Subhanallah",
+            artist = "Pritam, Sreerama Chandra, Arijit Singh"
+        )
+        val cleanTrack = createSampleTrack(
+            id = "clean_1",
+            title = "Ilahi",
+            artist = "Pritam, Mohit Chauhan"
+        )
+
+        assertEquals(
+            "Featured/collaborating blocked artist must be rejected",
+            -9999.0,
+            blockedEngine.scoreCandidate(duetTrack, emptyMap(), setOf("Hindi"), defaultGenreMap, emptyList()),
+            0.001
+        )
+        assertTrue(
+            blockedEngine.scoreCandidate(cleanTrack, emptyMap(), setOf("Hindi"), defaultGenreMap, emptyList()) > 0.0
+        )
+
+        val exclusion = blockedEngine.buildDiscoveryExclusionFilter(emptyMap())
+        for (page in 1..10) {
+            val term = ProviderNormalizer.getDiverseQueryTerm(
+                genre = Genre.BOLLYWOOD,
+                lang = "Hindi",
+                artistSeed = null,
+                page = page,
+                exclusionFilter = exclusion
+            )
+            assertFalse(
+                "Query planner must skip blocked artist terms (got: $term)",
+                term.contains("arijit singh", ignoreCase = true)
+            )
+        }
+
+        val providerFiltered = ProviderNormalizer.filterTracksByExclusion(
+            listOf(duetTrack, cleanTrack),
+            exclusion
+        )
+        assertEquals(listOf("clean_1"), providerFiltered.map { it.id })
+    }
+
+    @Test
+    fun ytmSelectBestPreviewAudioUrl_neverSelectsVideo_andPrefersModerateAudioBitrate() {
+        val videoOnlyCandidates = listOf(
+            YouTubeMusicProvider.AudioFormatCandidate(
+                mimeType = "video/mp4; codecs=\"avc1.64001F\"",
+                bitrate = 1_500_000,
+                url = "https://cdn.example.com/video.mp4"
+            )
+        )
+        assertEquals(
+            "Must never download video formats as audio",
+            null,
+            YouTubeMusicProvider.selectBestPreviewAudioUrl(videoOnlyCandidates)
+        )
+
+        val multiBitrateAudio = listOf(
+            YouTubeMusicProvider.AudioFormatCandidate(
+                mimeType = "audio/mp4; codecs=\"mp4a.40.2\"",
+                bitrate = 320_000,
+                url = "http://cdn.example.com/heavy_320.m4a"
+            ),
+            YouTubeMusicProvider.AudioFormatCandidate(
+                mimeType = "audio/mp4; codecs=\"mp4a.40.2\"",
+                bitrate = 128_000,
+                url = "http://cdn.example.com/preview_128.m4a"
+            )
+        )
+        assertEquals(
+            "Preview audio selection must prefer <= 160kbps HTTPS stream over heavy 320kbps",
+            "https://cdn.example.com/preview_128.m4a",
+            YouTubeMusicProvider.selectBestPreviewAudioUrl(multiBitrateAudio)
+        )
+    }
+
+    @Test
+    fun providerRateGuard_coalesceFetch_deduplicatesConcurrentIdenticalKeys() {
+        runBlocking {
+            val guard = com.chandyou.tunelyx.data.providers.ProviderRateGuard()
+            var invocations = 0
+            val gate = CompletableDeferred<Unit>()
+            val results = coroutineScope {
+                val d1 = async {
+                    guard.coalesceFetch("shared_key") {
+                        invocations++
+                        gate.await()
+                        com.chandyou.tunelyx.data.providers.ProviderFetchResult(
+                            tracks = listOf(createSampleTrack(id = "co_1"))
+                        )
+                    }
+                }
+                val d2 = async {
+                    delay(25)
+                    guard.coalesceFetch("shared_key") {
+                        invocations++
+                        com.chandyou.tunelyx.data.providers.ProviderFetchResult(emptyList())
+                    }
+                }
+                delay(50)
+                gate.complete(Unit)
+                listOf(d1.await(), d2.await())
+            }
+            assertEquals(1, invocations)
+            assertEquals(1, results[0].tracks.size)
+            assertEquals(1, results[1].tracks.size)
+        }
+    }
+
+    @Test
+    fun multiArtistAttribution_boostsCoArtists_andSnapshotUndoRestoresExactly() {
+        val aff = defaultGenreMap.toMutableMap()
+        val collabTrack = createSampleTrack(
+            id = "collab_1",
+            title = "Kesariya",
+            artist = "Pritam, Arijit Singh",
+            genre = Genre.BOLLYWOOD,
+            language = "Hindi"
+        )
+        val snapArtists = engine.snapshotArtistsForTrack(collabTrack)
+        val snapLang = engine.snapshotLanguageForTrack(collabTrack)
+        val snapStyles = engine.snapshotStylesForTrack(collabTrack)
+
+        engine.onTrackInteraction(
+            collabTrack,
+            SwipeDirection.LIKE,
+            aff,
+            ListenContext(listenedMs = 18_000L, loopCount = 1)
+        )
+
+        val pritamScore = fakePrefs.savedArtistAffinities.entries.firstOrNull { it.key.equals("pritam", ignoreCase = true) }?.value?.score ?: 0.0
+        val arijitScore = fakePrefs.savedArtistAffinities.entries.firstOrNull { it.key.equals("arijit singh", ignoreCase = true) }?.value?.score ?: 0.0
+        assertTrue("Primary artist should gain positive affinity", pritamScore > 0.0)
+        assertTrue("Co-artist should gain positive affinity too", arijitScore > 0.0)
+        assertTrue("Primary attribution (1.0x) should exceed co-artist (0.55x)", pritamScore > arijitScore)
+
+        engine.revertTrackInteraction(
+            track = collabTrack,
+            direction = SwipeDirection.LIKE,
+            currentAffinityMap = aff,
+            previousGenreScore = defaultGenreMap[Genre.BOLLYWOOD],
+            previousArtistSnapshots = snapArtists,
+            previousLanguageSnapshot = snapLang,
+            previousStyleSnapshots = snapStyles
+        )
+
+        assertFalse(
+            "Snapshot undo must remove newly created artist affinity",
+            fakePrefs.savedArtistAffinities.keys.any { it.equals("arijit singh", ignoreCase = true) }
+        )
+        assertEquals(defaultGenreMap[Genre.BOLLYWOOD], aff[Genre.BOLLYWOOD])
+    }
+
+    @Test
+    fun likedArtistScoresClearlyAboveUnknownArtist_withoutNoveltyInversion() {
+        val aff = defaultGenreMap.toMutableMap()
+        val likedTrack = createSampleTrack(
+            id = "liked_1",
+            title = "Softly",
+            artist = "Karan Aujla",
+            genre = Genre.PUNJABI,
+            language = "Punjabi"
+        )
+        repeat(3) {
+            engine.onTrackInteraction(
+                likedTrack.copy(id = "liked_$it"),
+                SwipeDirection.LIKE,
+                aff,
+                ListenContext(listenedMs = 20_000L)
+            )
+        }
+
+        val likedCandidate = createSampleTrack(
+            id = "cand_liked",
+            title = "Winning Speech",
+            artist = "Karan Aujla",
+            genre = Genre.PUNJABI,
+            language = "Punjabi"
+        )
+        val unknownCandidate = createSampleTrack(
+            id = "cand_unknown",
+            title = "Random Debut",
+            artist = "Unknown Newcomer XYZ",
+            genre = Genre.PUNJABI,
+            language = "Punjabi"
+        )
+
+        val likedScore = engine.scoreCandidate(
+            track = likedCandidate,
+            history = emptyMap(),
+            selectedLanguages = setOf("Punjabi"),
+            genreAffinityMap = aff,
+            alreadySelectedArtists = emptyList(),
+            totalSwipes = 25
+        )
+        val unknownScore = engine.scoreCandidate(
+            track = unknownCandidate,
+            history = emptyMap(),
+            selectedLanguages = setOf("Punjabi"),
+            genreAffinityMap = aff,
+            alreadySelectedArtists = emptyList(),
+            totalSwipes = 25
+        )
+
+        assertTrue(
+            "Liked artist ($likedScore) must outrank unknown newcomer ($unknownScore) with same genre/language",
+            likedScore > unknownScore + 0.03
+        )
+    }
+
+    @Test
+    fun listenContextDwell_scalesLikeGain_andLongSkipNudgesArtistFamiliarity() {
+        val quickEngine = RecommendationEngine(FakeUserPreferencesProvider())
+        val deepEngine = RecommendationEngine(FakeUserPreferencesProvider())
+        val skipEngine = RecommendationEngine(FakeUserPreferencesProvider())
+        val t = createSampleTrack(id = "dwell_1", artist = "Diljit Dosanjh", language = "Punjabi")
+
+        quickEngine.onTrackInteraction(
+            t,
+            SwipeDirection.LIKE,
+            defaultGenreMap.toMutableMap(),
+            ListenContext(listenedMs = 1_200L)
+        )
+        deepEngine.onTrackInteraction(
+            t,
+            SwipeDirection.LIKE,
+            defaultGenreMap.toMutableMap(),
+            ListenContext(listenedMs = 22_000L, loopCount = 1)
+        )
+        val quickGain = quickEngine.getLanguageAffinitiesSnapshot()["Punjabi"] ?: 50
+        val deepGain = deepEngine.getLanguageAffinitiesSnapshot()["Punjabi"] ?: 50
+        assertTrue("Long deep-engaged like ($deepGain) must exceed quick swipe ($quickGain)", deepGain > quickGain)
+
+        skipEngine.onTrackInteraction(
+            t,
+            SwipeDirection.SKIP_NEUTRAL,
+            defaultGenreMap.toMutableMap(),
+            ListenContext(listenedMs = 18_000L)
+        )
+        val longSkipArtist = skipEngine.snapshotArtistsForTrack(t).entries
+            .firstOrNull { it.key.equals("diljit dosanjh", ignoreCase = true) }?.value?.score ?: 0.0
+        assertTrue("Long >=15s skip should leave positive familiarity nudge ($longSkipArtist)", longSkipArtist > 0.0)
+    }
+
+    @Test
+    fun styleAndLanguageAffinity_differentiateTracksInsideSameGenre() {
+        val aff = defaultGenreMap.toMutableMap()
+        repeat(3) {
+            engine.onTrackInteraction(
+                createSampleTrack(
+                    id = "party_$it",
+                    title = "Club Dance Party Beats $it",
+                    artist = "DJ Artist $it",
+                    genre = Genre.BOLLYWOOD,
+                    language = "Hindi"
+                ),
+                SwipeDirection.LIKE,
+                aff,
+                ListenContext(listenedMs = 18_000L)
+            )
+        }
+
+        val danceCandidate = createSampleTrack(
+            id = "cand_dance",
+            title = "Midnight Club Dance Mix",
+            artist = "Fresh DJ",
+            genre = Genre.BOLLYWOOD,
+            language = "Hindi"
+        )
+        val chillCandidate = createSampleTrack(
+            id = "cand_chill",
+            title = "Quiet Unplugged Acoustic Guitar",
+            artist = "Fresh Guitarist",
+            genre = Genre.BOLLYWOOD,
+            language = "Hindi"
+        )
+
+        val danceScore = engine.scoreCandidate(
+            track = danceCandidate,
+            history = emptyMap(),
+            selectedLanguages = setOf("Hindi", "Punjabi"),
+            genreAffinityMap = aff,
+            alreadySelectedArtists = emptyList(),
+            totalSwipes = 60,
+            styleAffinityMap = engine.getStyleAffinitiesSnapshot()
+        )
+        val chillScore = engine.scoreCandidate(
+            track = chillCandidate,
+            history = emptyMap(),
+            selectedLanguages = setOf("Hindi", "Punjabi"),
+            genreAffinityMap = aff,
+            alreadySelectedArtists = emptyList(),
+            totalSwipes = 60,
+            styleAffinityMap = engine.getStyleAffinitiesSnapshot()
+        )
+        assertTrue(
+            "Inferred dance style ($danceScore) should outrank acoustic chill ($chillScore) inside same genre",
+            danceScore > chillScore
+        )
+
+        val neutralTrackHindi = createSampleTrack(
+            id = "lang_hi",
+            title = "Morning Horizon",
+            artist = "Singer A",
+            genre = Genre.INDIE,
+            language = "Hindi"
+        )
+        val neutralTrackPunjabi = neutralTrackHindi.copy(id = "lang_pa", language = "Punjabi")
+        val hiScore = engine.scoreCandidate(
+            neutralTrackHindi,
+            emptyMap(),
+            setOf("Hindi", "Punjabi"),
+            aff,
+            emptyList(),
+            totalSwipes = 40,
+            languageAffinityMap = mapOf("Hindi" to 92, "Punjabi" to 35)
+        )
+        val paScore = engine.scoreCandidate(
+            neutralTrackPunjabi,
+            emptyMap(),
+            setOf("Hindi", "Punjabi"),
+            aff,
+            emptyList(),
+            totalSwipes = 40,
+            languageAffinityMap = mapOf("Hindi" to 92, "Punjabi" to 35)
+        )
+        assertTrue("Preferred language Hindi ($hiScore) must outrank Punjabi ($paScore)", hiScore > paScore)
+    }
+
+    @Test
+    fun providerQueryPersonalization_selectsAffinityLanguages_andPreferredArtistOnSeedPage() {
+        val batch = ProviderNormalizer.selectLanguageBatch(
+            targetLanguages = setOf("Hindi", "Punjabi", "Tamil", "Telugu"),
+            page = 1,
+            maxBatchSize = 2,
+            languageAffinities = mapOf("Telugu" to 95, "Tamil" to 82, "Hindi" to 40, "Punjabi" to 30)
+        )
+        assertEquals(2, batch.size)
+        assertEquals("Top-affinity language should anchor primary slot", "Telugu", batch.first())
+
+        val artistQuery = ProviderNormalizer.getDiverseQueryTerm(
+            genre = Genre.BOLLYWOOD,
+            lang = "Hindi",
+            artistSeed = null,
+            page = 2,
+            isColdStart = false,
+            preferredArtists = listOf("Shreya Ghoshal")
+        )
+        assertTrue("Established user page % 3 == 2 (e.g. page 2) should inject liked artist seed (got: $artistQuery)", artistQuery.contains("Shreya Ghoshal"))
+
+        val coldStartQuery = ProviderNormalizer.getDiverseQueryTerm(
+            genre = Genre.BOLLYWOOD,
+            lang = "Hindi",
+            artistSeed = null,
+            page = 2,
+            isColdStart = true,
+            preferredArtists = listOf("Shreya Ghoshal")
+        )
+        assertFalse("Cold-start discovery must not narrow to preferred artist seed on page 2", coldStartQuery.contains("Shreya Ghoshal"))
     }
 }

@@ -2,6 +2,7 @@
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import androidx.compose.ui.graphics.Color
@@ -129,48 +130,45 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
     // --- Saved Tracks Operations ---
 
     fun insertOrUpdateSavedTrack(track: Track) {
-        val db = writableDatabase
-        val values = ContentValues().apply {
-            put(COL_ID, track.id)
-            put(COL_TITLE, track.title)
-            put(COL_ARTIST, track.artist)
-            put(COL_GENRE, track.genre.name)
-            put(COL_DURATION, track.durationSeconds)
-            if (track.bpm != null) put(COL_BPM, track.bpm) else putNull(COL_BPM)
-            if (track.musicalKey != null) put(COL_KEY, track.musicalKey) else putNull(COL_KEY)
-            put(COL_PREVIEW_URL, track.previewUrl)
-            put(COL_GLOW_COLOR, track.glowColor.value.toLong())
-            put(COL_SAVED_AT, track.savedAtTimestamp)
-            put(COL_ARTWORK_URL, track.artworkUrl)
-            put(COL_PROVIDER, track.provider.name)
-            put(COL_ALBUM, track.album)
-            put(COL_LANGUAGE, track.language)
-        }
-        db.insertWithOnConflict(TABLE_SAVED_TRACKS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        writableDatabase.insertWithOnConflict(
+            TABLE_SAVED_TRACKS,
+            null,
+            savedTrackToContentValues(track),
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
     }
 
     fun insertSavedTracks(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
         val db = writableDatabase
         db.beginTransaction()
         try {
             tracks.forEach { track ->
-                val values = ContentValues().apply {
-                    put(COL_ID, track.id)
-                    put(COL_TITLE, track.title)
-                    put(COL_ARTIST, track.artist)
-                    put(COL_GENRE, track.genre.name)
-                    put(COL_DURATION, track.durationSeconds)
-                    if (track.bpm != null) put(COL_BPM, track.bpm) else putNull(COL_BPM)
-                    if (track.musicalKey != null) put(COL_KEY, track.musicalKey) else putNull(COL_KEY)
-                    put(COL_PREVIEW_URL, track.previewUrl)
-                    put(COL_GLOW_COLOR, track.glowColor.value.toLong())
-                    put(COL_SAVED_AT, track.savedAtTimestamp)
-                    put(COL_ARTWORK_URL, track.artworkUrl)
-                    put(COL_PROVIDER, track.provider.name)
-                    put(COL_ALBUM, track.album)
-                    put(COL_LANGUAGE, track.language)
-                }
-                db.insertWithOnConflict(TABLE_SAVED_TRACKS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                db.insertWithOnConflict(
+                    TABLE_SAVED_TRACKS,
+                    null,
+                    savedTrackToContentValues(track),
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun replaceAllSavedTracks(tracks: List<Track>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete(TABLE_SAVED_TRACKS, null, null)
+            tracks.forEach { track ->
+                db.insertWithOnConflict(
+                    TABLE_SAVED_TRACKS,
+                    null,
+                    savedTrackToContentValues(track),
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
             }
             db.setTransactionSuccessful()
         } finally {
@@ -179,8 +177,22 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
     }
 
     fun deleteSavedTrack(trackId: String) {
+        writableDatabase.delete(TABLE_SAVED_TRACKS, "$COL_ID = ?", arrayOf(trackId))
+    }
+
+    fun deleteSavedTracksByIds(trackIds: Collection<String>) {
+        if (trackIds.isEmpty()) return
         val db = writableDatabase
-        db.delete(TABLE_SAVED_TRACKS, "$COL_ID = ?", arrayOf(trackId))
+        db.beginTransaction()
+        try {
+            trackIds.chunked(400).forEach { chunk ->
+                val placeholders = chunk.joinToString(",") { "?" }
+                db.delete(TABLE_SAVED_TRACKS, "$COL_ID IN ($placeholders)", chunk.toTypedArray())
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun getAllSavedTracks(): List<Track> {
@@ -197,95 +209,58 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
         )
         cursor.use {
             while (it.moveToNext()) {
-                val id = it.getString(it.getColumnIndexOrThrow(COL_ID))
-                val title = it.getString(it.getColumnIndexOrThrow(COL_TITLE))
-                val artist = it.getString(it.getColumnIndexOrThrow(COL_ARTIST))
-                val genreName = it.getString(it.getColumnIndexOrThrow(COL_GENRE))
-                val genre = try { Genre.valueOf(genreName) } catch (e: Exception) { Genre.BOLLYWOOD }
-                val duration = it.getInt(it.getColumnIndexOrThrow(COL_DURATION))
-                val bpmCol = it.getColumnIndexOrThrow(COL_BPM)
-                val bpm = if (it.isNull(bpmCol)) null else it.getInt(bpmCol)
-                val keyCol = it.getColumnIndexOrThrow(COL_KEY)
-                val musicalKey = if (it.isNull(keyCol)) null else it.getString(keyCol)
-                val previewUrl = it.getString(it.getColumnIndexOrThrow(COL_PREVIEW_URL))
-                val glowVal = it.getLong(it.getColumnIndexOrThrow(COL_GLOW_COLOR))
-                val glowColor = Color(glowVal.toULong())
-                val savedAt = it.getLong(it.getColumnIndexOrThrow(COL_SAVED_AT))
-                val artworkUrl = it.getString(it.getColumnIndexOrThrow(COL_ARTWORK_URL))
-                val providerName = it.getString(it.getColumnIndexOrThrow(COL_PROVIDER))
-                val provider = try { MusicProvider.valueOf(providerName) } catch (e: Exception) { MusicProvider.JIOSAAVN }
-                val album = it.getString(it.getColumnIndexOrThrow(COL_ALBUM))
-                val language = it.getString(it.getColumnIndexOrThrow(COL_LANGUAGE))
-                val coverGradient = listOf(genre.baseColor, glowColor)
-
-                list.add(
-                    Track(
-                        id = id,
-                        title = title,
-                        artist = artist,
-                        genre = genre,
-                        durationSeconds = duration,
-                        bpm = bpm,
-                        musicalKey = musicalKey,
-                        previewUrl = previewUrl,
-                        coverGradient = coverGradient,
-                        glowColor = glowColor,
-                        savedAtTimestamp = savedAt,
-                        artworkUrl = artworkUrl,
-                        provider = provider,
-                        album = album,
-                        language = language
-                    )
-                )
+                list.add(cursorToTrack(it, includeSavedAt = true))
             }
         }
         return list
     }
 
     fun clearSavedTracks() {
-        val db = writableDatabase
-        db.delete(TABLE_SAVED_TRACKS, null, null)
+        writableDatabase.delete(TABLE_SAVED_TRACKS, null, null)
     }
 
     // --- Swipe History Operations ---
 
     fun insertOrUpdateHistory(record: HistoryRecord) {
-        val db = writableDatabase
-        val values = ContentValues().apply {
-            put(COL_HIST_TRACK_ID, record.trackId)
-            put(COL_HIST_ACTION, record.action.name)
-            put(COL_HIST_TIMESTAMP, record.timestamp)
-            put(COL_HIST_PROVIDER, record.provider.name)
-            put(COL_HIST_TITLE, record.title)
-            put(COL_HIST_ARTIST, record.artist)
-            put(COL_HIST_GENRE, record.genre.name)
-            put(COL_HIST_ARTWORK_URL, record.artworkUrl)
-            put(COL_HIST_PREVIEW_URL, record.previewUrl)
-            put(COL_HIST_ALBUM, record.album)
-            put(COL_HIST_LANGUAGE, record.language)
-        }
-        db.insertWithOnConflict(TABLE_HISTORY, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        writableDatabase.insertWithOnConflict(
+            TABLE_HISTORY,
+            null,
+            historyRecordToContentValues(record),
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
     }
 
     fun insertHistoryMap(historyMap: Map<String, HistoryRecord>) {
+        if (historyMap.isEmpty()) return
         val db = writableDatabase
         db.beginTransaction()
         try {
             historyMap.values.forEach { record ->
-                val values = ContentValues().apply {
-                    put(COL_HIST_TRACK_ID, record.trackId)
-                    put(COL_HIST_ACTION, record.action.name)
-                    put(COL_HIST_TIMESTAMP, record.timestamp)
-                    put(COL_HIST_PROVIDER, record.provider.name)
-                    put(COL_HIST_TITLE, record.title)
-                    put(COL_HIST_ARTIST, record.artist)
-                    put(COL_HIST_GENRE, record.genre.name)
-                    put(COL_HIST_ARTWORK_URL, record.artworkUrl)
-                    put(COL_HIST_PREVIEW_URL, record.previewUrl)
-                    put(COL_HIST_ALBUM, record.album)
-                    put(COL_HIST_LANGUAGE, record.language)
-                }
-                db.insertWithOnConflict(TABLE_HISTORY, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                db.insertWithOnConflict(
+                    TABLE_HISTORY,
+                    null,
+                    historyRecordToContentValues(record),
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun replaceAllHistory(historyMap: Map<String, HistoryRecord>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete(TABLE_HISTORY, null, null)
+            historyMap.values.forEach { record ->
+                db.insertWithOnConflict(
+                    TABLE_HISTORY,
+                    null,
+                    historyRecordToContentValues(record),
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
             }
             db.setTransactionSuccessful()
         } finally {
@@ -294,8 +269,7 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
     }
 
     fun deleteHistoryRecord(trackId: String) {
-        val db = writableDatabase
-        db.delete(TABLE_HISTORY, "$COL_HIST_TRACK_ID = ?", arrayOf(trackId))
+        writableDatabase.delete(TABLE_HISTORY, "$COL_HIST_TRACK_ID = ?", arrayOf(trackId))
     }
 
     fun getAllHistory(): Map<String, HistoryRecord> {
@@ -314,22 +288,17 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
             while (it.moveToNext()) {
                 val trackId = it.getString(it.getColumnIndexOrThrow(COL_HIST_TRACK_ID))
                 val actionName = it.getString(it.getColumnIndexOrThrow(COL_HIST_ACTION))
-                val action = try {
-                    if (actionName == "LIKE_SPOTIFY") SwipeDirection.LIKE else SwipeDirection.valueOf(actionName)
-                } catch (e: Exception) {
-                    SwipeDirection.LIKE
-                }
+                val action = when (actionName) {
+                    "LIKE_SPOTIFY" -> SwipeDirection.LIKE
+                    else -> runCatching { SwipeDirection.valueOf(actionName) }.getOrNull()
+                } ?: continue
                 val timestamp = it.getLong(it.getColumnIndexOrThrow(COL_HIST_TIMESTAMP))
                 val providerName = it.getString(it.getColumnIndexOrThrow(COL_HIST_PROVIDER))
-                val provider = try {
-                    MusicProvider.valueOf(providerName)
-                } catch (e: Exception) {
-                    MusicProvider.JIOSAAVN
-                }
+                val provider = runCatching { MusicProvider.valueOf(providerName) }.getOrDefault(MusicProvider.JIOSAAVN)
                 val title = it.getString(it.getColumnIndexOrThrow(COL_HIST_TITLE)).orEmpty()
                 val artist = it.getString(it.getColumnIndexOrThrow(COL_HIST_ARTIST)).orEmpty()
                 val genreName = it.getString(it.getColumnIndexOrThrow(COL_HIST_GENRE)).orEmpty()
-                val genre = try { Genre.valueOf(genreName) } catch (e: Exception) { Genre.BOLLYWOOD }
+                val genre = runCatching { Genre.valueOf(genreName) }.getOrDefault(Genre.BOLLYWOOD)
                 val artworkUrl = it.getString(it.getColumnIndexOrThrow(COL_HIST_ARTWORK_URL))
                 val previewUrl = it.getString(it.getColumnIndexOrThrow(COL_HIST_PREVIEW_URL))
                 val album = it.getString(it.getColumnIndexOrThrow(COL_HIST_ALBUM))
@@ -354,20 +323,55 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
     }
 
     fun clearHistory() {
-        val db = writableDatabase
-        db.delete(TABLE_HISTORY, null, null)
+        writableDatabase.delete(TABLE_HISTORY, null, null)
     }
 
     fun clearHistoryByAction(action: SwipeDirection) {
-        val db = writableDatabase
-        db.delete(TABLE_HISTORY, "$COL_HIST_ACTION = ?", arrayOf(action.name))
+        writableDatabase.delete(TABLE_HISTORY, "$COL_HIST_ACTION = ?", arrayOf(action.name))
     }
 
     fun clearHistoryByActions(actions: List<SwipeDirection>) {
-        val db = writableDatabase
+        if (actions.isEmpty()) return
         val placeholders = actions.joinToString(",") { "?" }
         val args = actions.map { it.name }.toTypedArray()
-        db.delete(TABLE_HISTORY, "$COL_HIST_ACTION IN ($placeholders)", args)
+        writableDatabase.delete(TABLE_HISTORY, "$COL_HIST_ACTION IN ($placeholders)", args)
+    }
+
+    /**
+     * Atomically clears history for [action] and removes matching saved tracks in one SQLite transaction.
+     */
+    fun clearSavedTracksAndHistoryForAction(action: SwipeDirection, extraTrackIds: Collection<String> = emptyList()) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL(
+                "DELETE FROM $TABLE_SAVED_TRACKS WHERE $COL_ID IN (SELECT $COL_HIST_TRACK_ID FROM $TABLE_HISTORY WHERE $COL_HIST_ACTION = ?)",
+                arrayOf(action.name)
+            )
+            if (extraTrackIds.isNotEmpty()) {
+                extraTrackIds.chunked(400).forEach { chunk ->
+                    val placeholders = chunk.joinToString(",") { "?" }
+                    db.delete(TABLE_SAVED_TRACKS, "$COL_ID IN ($placeholders)", chunk.toTypedArray())
+                }
+            }
+            db.delete(TABLE_HISTORY, "$COL_HIST_ACTION = ?", arrayOf(action.name))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun clearAllUserTables() {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete(TABLE_HISTORY, null, null)
+            db.delete(TABLE_SAVED_TRACKS, null, null)
+            db.delete(TABLE_CACHED_DECK, null, null)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     // --- Persistent Discover Deck Cache ---
@@ -386,8 +390,8 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
                     put(COL_ARTIST, track.artist)
                     put(COL_GENRE, track.genre.name)
                     put(COL_DURATION, track.durationSeconds)
-                    if (track.bpm != null) put(COL_BPM, track.bpm) else putNull(COL_BPM)
-                    if (track.musicalKey != null) put(COL_KEY, track.musicalKey) else putNull(COL_KEY)
+                    putNull(COL_BPM)
+                    putNull(COL_KEY)
                     put(COL_PREVIEW_URL, track.previewUrl)
                     put(COL_GLOW_COLOR, track.glowColor.value.toLong())
                     put(COL_ARTWORK_URL, track.artworkUrl)
@@ -417,51 +421,78 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
         )
         cursor.use {
             while (it.moveToNext()) {
-                val id = it.getString(it.getColumnIndexOrThrow(COL_ID))
-                val title = it.getString(it.getColumnIndexOrThrow(COL_TITLE))
-                val artist = it.getString(it.getColumnIndexOrThrow(COL_ARTIST))
-                val genreName = it.getString(it.getColumnIndexOrThrow(COL_GENRE))
-                val genre = try { Genre.valueOf(genreName) } catch (e: Exception) { Genre.BOLLYWOOD }
-                val duration = it.getInt(it.getColumnIndexOrThrow(COL_DURATION))
-                val bpmCol = it.getColumnIndexOrThrow(COL_BPM)
-                val bpm = if (it.isNull(bpmCol)) null else it.getInt(bpmCol)
-                val keyCol = it.getColumnIndexOrThrow(COL_KEY)
-                val musicalKey = if (it.isNull(keyCol)) null else it.getString(keyCol)
-                val previewUrl = it.getString(it.getColumnIndexOrThrow(COL_PREVIEW_URL))
-                val glowVal = it.getLong(it.getColumnIndexOrThrow(COL_GLOW_COLOR))
-                val glowColor = Color(glowVal.toULong())
-                val artworkUrl = it.getString(it.getColumnIndexOrThrow(COL_ARTWORK_URL))
-                val providerName = it.getString(it.getColumnIndexOrThrow(COL_PROVIDER))
-                val provider = try { MusicProvider.valueOf(providerName) } catch (e: Exception) { MusicProvider.JIOSAAVN }
-                val album = it.getString(it.getColumnIndexOrThrow(COL_ALBUM))
-                val language = it.getString(it.getColumnIndexOrThrow(COL_LANGUAGE))
-                val coverGradient = listOf(genre.baseColor, glowColor)
-
-                list.add(
-                    Track(
-                        id = id,
-                        title = title,
-                        artist = artist,
-                        genre = genre,
-                        durationSeconds = duration,
-                        bpm = bpm,
-                        musicalKey = musicalKey,
-                        previewUrl = previewUrl,
-                        coverGradient = coverGradient,
-                        glowColor = glowColor,
-                        artworkUrl = artworkUrl,
-                        provider = provider,
-                        album = album,
-                        language = language
-                    )
-                )
+                list.add(cursorToTrack(it, includeSavedAt = false))
             }
         }
         return list
     }
 
     fun clearCachedDeck() {
-        val db = writableDatabase
-        db.delete(TABLE_CACHED_DECK, null, null)
+        writableDatabase.delete(TABLE_CACHED_DECK, null, null)
+    }
+
+    private fun savedTrackToContentValues(track: Track): ContentValues = ContentValues().apply {
+        put(COL_ID, track.id)
+        put(COL_TITLE, track.title)
+        put(COL_ARTIST, track.artist)
+        put(COL_GENRE, track.genre.name)
+        put(COL_DURATION, track.durationSeconds)
+        putNull(COL_BPM)
+        putNull(COL_KEY)
+        put(COL_PREVIEW_URL, track.previewUrl)
+        put(COL_GLOW_COLOR, track.glowColor.value.toLong())
+        put(COL_SAVED_AT, track.savedAtTimestamp)
+        put(COL_ARTWORK_URL, track.artworkUrl)
+        put(COL_PROVIDER, track.provider.name)
+        put(COL_ALBUM, track.album)
+        put(COL_LANGUAGE, track.language)
+    }
+
+    private fun historyRecordToContentValues(record: HistoryRecord): ContentValues = ContentValues().apply {
+        put(COL_HIST_TRACK_ID, record.trackId)
+        put(COL_HIST_ACTION, record.action.name)
+        put(COL_HIST_TIMESTAMP, record.timestamp)
+        put(COL_HIST_PROVIDER, record.provider.name)
+        put(COL_HIST_TITLE, record.title)
+        put(COL_HIST_ARTIST, record.artist)
+        put(COL_HIST_GENRE, record.genre.name)
+        put(COL_HIST_ARTWORK_URL, record.artworkUrl)
+        put(COL_HIST_PREVIEW_URL, record.previewUrl)
+        put(COL_HIST_ALBUM, record.album)
+        put(COL_HIST_LANGUAGE, record.language)
+    }
+
+    private fun cursorToTrack(cursor: Cursor, includeSavedAt: Boolean): Track {
+        val id = cursor.getString(cursor.getColumnIndexOrThrow(COL_ID))
+        val title = cursor.getString(cursor.getColumnIndexOrThrow(COL_TITLE))
+        val artist = cursor.getString(cursor.getColumnIndexOrThrow(COL_ARTIST))
+        val genreName = cursor.getString(cursor.getColumnIndexOrThrow(COL_GENRE))
+        val genre = runCatching { Genre.valueOf(genreName) }.getOrDefault(Genre.BOLLYWOOD)
+        val duration = cursor.getInt(cursor.getColumnIndexOrThrow(COL_DURATION))
+        val previewUrl = cursor.getString(cursor.getColumnIndexOrThrow(COL_PREVIEW_URL))
+        val glowVal = cursor.getLong(cursor.getColumnIndexOrThrow(COL_GLOW_COLOR))
+        val glowColor = Color(glowVal.toULong())
+        val savedAt = if (includeSavedAt) cursor.getLong(cursor.getColumnIndexOrThrow(COL_SAVED_AT)) else 0L
+        val artworkUrl = cursor.getString(cursor.getColumnIndexOrThrow(COL_ARTWORK_URL))
+        val providerName = cursor.getString(cursor.getColumnIndexOrThrow(COL_PROVIDER))
+        val provider = runCatching { MusicProvider.valueOf(providerName) }.getOrDefault(MusicProvider.JIOSAAVN)
+        val album = cursor.getString(cursor.getColumnIndexOrThrow(COL_ALBUM))
+        val language = cursor.getString(cursor.getColumnIndexOrThrow(COL_LANGUAGE))
+
+        return Track(
+            id = id,
+            title = title,
+            artist = artist,
+            genre = genre,
+            durationSeconds = duration,
+            previewUrl = previewUrl,
+            coverGradient = listOf(genre.baseColor, glowColor),
+            glowColor = glowColor,
+            savedAtTimestamp = savedAt,
+            artworkUrl = artworkUrl,
+            provider = provider,
+            album = album,
+            language = language
+        )
     }
 }

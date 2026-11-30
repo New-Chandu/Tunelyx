@@ -1,38 +1,31 @@
 ﻿package com.chandyou.tunelyx.ui.screens
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,47 +36,29 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.FilterList
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,28 +71,26 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.chandyou.tunelyx.model.Genre
 import com.chandyou.tunelyx.model.MusicProvider
-import com.chandyou.tunelyx.model.SwipeDirection
 import com.chandyou.tunelyx.model.Track
+import com.chandyou.tunelyx.ui.components.appleOverscroll
+import com.chandyou.tunelyx.ui.theme.TunelyxIcons
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
 import com.chandyou.tunelyx.viewmodel.DiscoverViewModel
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -131,15 +104,17 @@ enum class LibraryTab(val title: String) {
 @Composable
 fun LibraryScreen(
     viewModel: DiscoverViewModel,
+    onSeedRadio: (Track) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = TunelyxTheme.colors
+    val coroutineScope = rememberCoroutineScope()
     var selectedTab by remember { mutableStateOf(LibraryTab.LIKED) }
     var selectedPlatformFilter by remember { mutableStateOf<MusicProvider?>(null) }
     var showPlatformMenu by remember { mutableStateOf(false) }
 
     val likedTracks by viewModel.libraryLiked.collectAsState()
-    val inAppSaved by viewModel.inAppSaved.collectAsState()
+    val bookmarkedTracks by viewModel.libraryBookmarks.collectAsState()
     val cooldownTracks by viewModel.libraryCooldown.collectAsState()
     val dislikedTracks by viewModel.libraryDisliked.collectAsState()
     val playingTrack by viewModel.audioEngine.currentTrack.collectAsState()
@@ -149,11 +124,10 @@ fun LibraryScreen(
 
     var searchQuery by remember { mutableStateOf("") }
 
-    // Instant O(1) tab list resolution from pre-sorted background StateFlows
-    val activeTabTracks = remember(selectedTab, likedTracks, inAppSaved, cooldownTracks, dislikedTracks, selectedPlatformFilter, searchQuery) {
+    val activeTabTracks = remember(selectedTab, likedTracks, bookmarkedTracks, cooldownTracks, dislikedTracks, selectedPlatformFilter, searchQuery) {
         val baseList = when (selectedTab) {
             LibraryTab.LIKED -> likedTracks
-            LibraryTab.BOOKMARKS -> inAppSaved
+            LibraryTab.BOOKMARKS -> bookmarkedTracks
             LibraryTab.COOLDOWN -> cooldownTracks
             LibraryTab.DISLIKED -> dislikedTracks
         }
@@ -172,7 +146,7 @@ fun LibraryScreen(
 
     LaunchedEffect(canUndoRemoval) {
         if (canUndoRemoval) {
-            kotlinx.coroutines.delay(4500L)
+            delay(4500L)
             viewModel.dismissLibraryUndo()
         }
     }
@@ -189,7 +163,6 @@ fun LibraryScreen(
                 .padding(horizontal = 16.dp)
                 .padding(top = 10.dp)
         ) {
-            // Real-Time Search Filter Bar with Platform Dropdown Button (matching Image 2)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -197,7 +170,6 @@ fun LibraryScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Search Input Box
                 Row(
                     modifier = Modifier
                         .weight(1f)
@@ -208,7 +180,7 @@ fun LibraryScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Search,
+                        imageVector = TunelyxIcons.Search,
                         contentDescription = "Search",
                         tint = colors.textSecondary,
                         modifier = Modifier.size(18.dp)
@@ -217,8 +189,8 @@ fun LibraryScreen(
                     Box(modifier = Modifier.weight(1f)) {
                         if (searchQuery.isEmpty()) {
                             Text(
-                                text = "Search saved songs or artists...",
-                                fontSize = 13.sp,
+                                text = "Search",
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textTertiary
                             )
                         }
@@ -226,9 +198,8 @@ fun LibraryScreen(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
                             singleLine = true,
-                            textStyle = TextStyle(
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
                                 color = colors.textPrimary,
-                                fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium
                             ),
                             cursorBrush = SolidColor(colors.accentGreen),
@@ -237,7 +208,7 @@ fun LibraryScreen(
                     }
                     if (searchQuery.isNotEmpty()) {
                         Icon(
-                            imageVector = Icons.Default.Close,
+                            imageVector = TunelyxIcons.Close,
                             contentDescription = "Clear",
                             tint = colors.textSecondary,
                             modifier = Modifier
@@ -247,7 +218,6 @@ fun LibraryScreen(
                     }
                 }
 
-                // Platform Filter Dropdown Menu Button (matching Image 2)
                 Box {
                     Row(
                         modifier = Modifier
@@ -260,20 +230,19 @@ fun LibraryScreen(
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.FilterList,
+                            imageVector = TunelyxIcons.FilterList,
                             contentDescription = "Filter Platform",
                             tint = if (selectedPlatformFilter != null) colors.onAccent else colors.textSecondary,
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
                             text = selectedPlatformFilter?.displayName ?: "All Platforms",
-                            fontSize = 11.sp,
+                            style = MaterialTheme.typography.labelSmall,
                             fontWeight = if (selectedPlatformFilter != null) FontWeight.Bold else FontWeight.Medium,
                             color = if (selectedPlatformFilter != null) colors.onAccent else colors.textPrimary
                         )
                     }
 
-                    // Decoupled Minimal Platform Selector Popup: does not alter parent layout bounds or crush search bar
                     if (showPlatformMenu) {
                         Popup(
                             alignment = Alignment.TopEnd,
@@ -297,7 +266,7 @@ fun LibraryScreen(
 
                             Column(
                                 modifier = Modifier
-                                    .width(184.dp)
+                                    .width(176.dp)
                                     .graphicsLayer {
                                         scaleX = popupScale
                                         scaleY = popupScale
@@ -305,21 +274,21 @@ fun LibraryScreen(
                                         transformOrigin = TransformOrigin(1f, 0f)
                                     }
                                     .shadow(
-                                        elevation = if (colors.isDark) 16.dp else 10.dp,
-                                        shape = RoundedCornerShape(16.dp),
-                                        spotColor = Color(0x38000000)
+                                        elevation = if (colors.isDark) 14.dp else 8.dp,
+                                        shape = RoundedCornerShape(14.dp),
+                                        spotColor = Color(0x30000000)
                                     )
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(if (colors.isDark) Color(0xFF161920) else Color(0xFFFFFFFF))
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(colors.bgSurfaceElevated)
                                     .border(
-                                        width = 1.dp,
-                                        color = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.55f else 0.75f),
-                                        shape = RoundedCornerShape(16.dp)
+                                        width = 0.8.dp,
+                                        color = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.14f else 0.18f),
+                                        shape = RoundedCornerShape(14.dp)
                                     )
-                                    .padding(vertical = 5.dp)
                             ) {
-                                val options: List<MusicProvider?> = listOf(null) + MusicProvider.entries
-                                options.forEach { provider ->
+                                val options: List<MusicProvider?> = listOf(null) + MusicProvider.selectableSources
+                                val dividerCol = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.08f else 0.10f)
+                                options.forEachIndexed { idx, provider ->
                                     val isSelected = selectedPlatformFilter == provider
                                     Row(
                                         modifier = Modifier
@@ -328,25 +297,27 @@ fun LibraryScreen(
                                                 selectedPlatformFilter = provider
                                                 showPlatformMenu = false
                                             }
-                                            .background(if (isSelected) colors.accentGreen.copy(alpha = 0.12f) else Color.Transparent)
-                                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                                            .padding(horizontal = 14.dp, vertical = 11.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Text(
                                             text = provider?.displayName ?: "All Platforms",
-                                            fontSize = 12.5.sp,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                             color = if (isSelected) colors.accentGreen else colors.textPrimary
                                         )
                                         if (isSelected) {
                                             Icon(
-                                                imageVector = Icons.Default.Check,
+                                                imageVector = TunelyxIcons.Check,
                                                 contentDescription = "Selected",
                                                 tint = colors.accentGreen,
                                                 modifier = Modifier.size(15.dp)
                                             )
                                         }
+                                    }
+                                    if (idx < options.lastIndex) {
+                                        HorizontalDivider(color = dividerCol, thickness = 0.6.dp)
                                     }
                                 }
                             }
@@ -355,7 +326,6 @@ fun LibraryScreen(
                 }
             }
 
-            // Filter Tabs Row (Minimal dot-separated typography with active pill matching Discover screen)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -366,7 +336,6 @@ fun LibraryScreen(
             ) {
                 LibraryTab.entries.forEachIndexed { index, tab ->
                     if (index > 0) {
-                        // Subtle dot separator design between items
                         Box(
                             modifier = Modifier
                                 .size(3.5.dp)
@@ -389,7 +358,6 @@ fun LibraryScreen(
                     )
 
                     if (isSelected) {
-                        // Clean minimal solid pill ONLY for the currently selected tab
                         Box(
                             modifier = Modifier
                                 .scale(tabScale)
@@ -404,13 +372,12 @@ fun LibraryScreen(
                         ) {
                             Text(
                                 text = tab.title,
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = if (colors.isDark) Color(0xFF0F172A) else Color(0xFFF8FAFC)
                             )
                         }
                     } else {
-                        // Clean borderless muted text for inactive tabs
                         Box(
                             modifier = Modifier
                                 .scale(tabScale)
@@ -423,7 +390,7 @@ fun LibraryScreen(
                         ) {
                             Text(
                                 text = tab.title,
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Medium,
                                 color = colors.textSecondary.copy(alpha = 0.70f)
                             )
@@ -432,13 +399,9 @@ fun LibraryScreen(
                 }
             }
 
-        // Instant tab content rendering without crossfade
-        val tab = selectedTab
-        val trackList = activeTabTracks
-
-            if (trackList.isEmpty()) {
+            if (activeTabTracks.isEmpty()) {
                 val hasActiveFilter = selectedPlatformFilter != null || searchQuery.isNotBlank()
-                val emptyMessage = when (tab) {
+                val emptyMessage = when (selectedTab) {
                     LibraryTab.LIKED -> if (!hasActiveFilter) "No liked songs." else "No liked songs match active filters."
                     LibraryTab.BOOKMARKS -> if (!hasActiveFilter) "No bookmarked songs." else "No bookmarks match active filters."
                     LibraryTab.COOLDOWN -> if (!hasActiveFilter) "No skipped songs." else "No skipped songs match active filters."
@@ -453,7 +416,7 @@ fun LibraryScreen(
                 ) {
                     Text(
                         text = emptyMessage,
-                        fontSize = 14.sp,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = colors.textSecondary,
                         modifier = Modifier.padding(horizontal = 24.dp)
                     )
@@ -463,67 +426,78 @@ fun LibraryScreen(
 
                 LazyColumn(
                     state = listState,
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = listBottomPadding),
-                    modifier = Modifier.fillMaxSize()
+                    contentPadding = PaddingValues(bottom = listBottomPadding),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .appleOverscroll()
                 ) {
-                    // True lazy loading: LazyColumn composes and renders only items currently visible on viewport
-                    itemsIndexed(trackList, key = { _, it -> "${tab.name}_${it.id}" }) { index, track ->
+                    itemsIndexed(activeTabTracks, key = { _, it -> "${selectedTab.name}_${it.id}" }) { index, track ->
                         val isCurrentPlaying = playingTrack?.id == track.id && isPlaying
-
-                        @Suppress("DEPRECATION")
-                        @OptIn(ExperimentalMaterial3Api::class)
-                        val dismissState = rememberSwipeToDismissBoxState(
-                            confirmValueChange = { targetValue ->
-                                if (targetValue == SwipeToDismissBoxValue.StartToEnd || targetValue == SwipeToDismissBoxValue.EndToStart) {
-                                    viewModel.removeTrackFromLibrary(track)
-                                    true
-                                } else {
-                                    false
-                                }
-                            },
-                            positionalThreshold = { totalDistance -> totalDistance * 0.75f }
-                        )
+                        val rowOffsetX = remember(track.id, selectedTab) { Animatable(0f) }
+                        var rowWidthPx by remember { mutableIntStateOf(0) }
+                        val deleteThresholdPx = if (rowWidthPx > 0) -rowWidthPx * 0.58f else Float.NEGATIVE_INFINITY
+                        val isPastDeleteThreshold = rowWidthPx > 0 && rowOffsetX.value <= deleteThresholdPx
 
                         Column {
-                            @OptIn(ExperimentalMaterial3Api::class)
-                            SwipeToDismissBox(
-                                state = dismissState,
-                                backgroundContent = {
-                                    val isDismissing = dismissState.targetValue != SwipeToDismissBoxValue.Settled ||
-                                        dismissState.currentValue != SwipeToDismissBoxValue.Settled
-                                    if (isDismissing) {
-                                        val color by animateColorAsState(
-                                            targetValue = when (dismissState.targetValue) {
-                                                SwipeToDismissBoxValue.Settled -> Color.Transparent
-                                                else -> colors.accentRed.copy(alpha = 0.85f)
-                                            },
-                                            label = "dismissColor"
-                                        )
-                                        val alignment = when (dismissState.targetValue) {
-                                            SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
-                                            else -> Alignment.CenterEnd
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(color)
-                                                .padding(horizontal = 20.dp),
-                                            contentAlignment = alignment
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Delete,
-                                                contentDescription = "Remove",
-                                                tint = Color.White
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onSizeChanged { rowWidthPx = it.width }
+                            ) {
+                                if (rowOffsetX.value < -2f) {
+                                    Box(
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(
+                                                colors.accentRed.copy(
+                                                    alpha = if (isPastDeleteThreshold) 0.90f else 0.45f
+                                                )
                                             )
-                                        }
+                                            .padding(horizontal = 20.dp),
+                                        contentAlignment = Alignment.CenterEnd
+                                    ) {
+                                        Icon(
+                                            imageVector = TunelyxIcons.Delete,
+                                            contentDescription = "Remove",
+                                            tint = Color.White
+                                        )
                                     }
-                                },
-                                content = {
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .offset { IntOffset(rowOffsetX.value.roundToInt(), 0) }
+                                        .draggable(
+                                            orientation = Orientation.Horizontal,
+                                            enabled = !listState.isScrollInProgress,
+                                            state = rememberDraggableState { delta ->
+                                                coroutineScope.launch {
+                                                    val maxLeftDrag = if (rowWidthPx > 0) -rowWidthPx.toFloat() else -1200f
+                                                    val next = (rowOffsetX.value + delta).coerceIn(maxLeftDrag, 0f)
+                                                    rowOffsetX.snapTo(next)
+                                                }
+                                            },
+                                            onDragStopped = {
+                                                // Deliberate distance-only threshold prevents accidental deletion
+                                                // when scrolling vertically or making brief horizontal flicks.
+                                                if (rowWidthPx > 0 && rowOffsetX.value <= -rowWidthPx * 0.58f) {
+                                                    rowOffsetX.animateTo(-rowWidthPx.toFloat(), tween(160))
+                                                    viewModel.removeTrackFromLibrary(track)
+                                                } else {
+                                                    rowOffsetX.animateTo(
+                                                        0f,
+                                                        spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
+                                                    )
+                                                }
+                                            }
+                                        )
+                                ) {
                                     TrackRowItem(
                                         track = track,
                                         isPlaying = isCurrentPlaying,
-                                        tab = tab,
+                                        tab = selectedTab,
                                         onPlayToggle = {
                                             if (isCurrentPlaying) {
                                                 viewModel.audioEngine.pause()
@@ -531,16 +505,16 @@ fun LibraryScreen(
                                                 viewModel.audioEngine.playTrack(track)
                                             }
                                         },
+                                        onSeedRadio = { onSeedRadio(track) },
                                         onRediscover = { viewModel.rediscoverTrack(track.id) },
                                         onUnban = { viewModel.unbanTrack(track.id) }
                                     )
                                 }
-                            )
+                            }
 
-                            // Subtle divider between list items matching real music app styling
-                            if (index < trackList.lastIndex) {
+                            if (index < activeTabTracks.lastIndex) {
                                 HorizontalDivider(
-                                    color = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.35f else 0.50f),
+                                    color = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.10f else 0.14f),
                                     thickness = 0.6.dp,
                                     modifier = Modifier.padding(start = 66.dp, end = 8.dp)
                                 )
@@ -551,73 +525,72 @@ fun LibraryScreen(
             }
         }
 
-    // Floating Undo Removal Bar with Horizontal Swipe-to-Dismiss
-    AnimatedVisibility(
-        visible = canUndoRemoval,
-        enter = fadeIn(spring()) + slideInVertically(initialOffsetY = { it }),
-        exit = fadeOut(tween(140)) + slideOutVertically(targetOffsetY = { it }),
-        modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .padding(horizontal = 20.dp)
-            .padding(bottom = listBottomPadding)
-    ) {
-        val dismissOffsetX = remember { Animatable(0f) }
-        val undoScope = rememberCoroutineScope()
-
-        Row(
+        AnimatedVisibility(
+            visible = canUndoRemoval,
+            enter = fadeIn(spring()) + slideInVertically(initialOffsetY = { it }),
+            exit = fadeOut(tween(140)) + slideOutVertically(targetOffsetY = { it }),
             modifier = Modifier
-                .offset { IntOffset(dismissOffsetX.value.roundToInt(), 0) }
-                .fillMaxWidth()
-                .shadow(8.dp, RoundedCornerShape(14.dp))
-                .clip(RoundedCornerShape(14.dp))
-                .background(colors.cardBg)
-                .border(1.dp, colors.accentGreen.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-                .pointerInput(Unit) {
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
-                            if (abs(dismissOffsetX.value) > 120f) {
-                                undoScope.launch {
-                                    val target = if (dismissOffsetX.value > 0) 650f else -650f
-                                    dismissOffsetX.animateTo(target, tween(150))
-                                    viewModel.dismissLibraryUndo()
-                                    dismissOffsetX.snapTo(0f)
-                                }
-                            } else {
-                                undoScope.launch {
-                                    dismissOffsetX.animateTo(0f, spring())
-                                }
-                            }
-                        },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            undoScope.launch {
-                                dismissOffsetX.snapTo(dismissOffsetX.value + dragAmount)
-                            }
-                        }
-                    )
-                }
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 20.dp)
+                .padding(bottom = listBottomPadding)
         ) {
-            Text(
-                text = "Track removed from library",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = colors.textPrimary
-            )
-            Text(
-                text = "UNDO",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                color = colors.accentGreen,
+            val dismissOffsetX = remember { Animatable(0f) }
+            val undoScope = rememberCoroutineScope()
+
+            Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable { viewModel.undoRemoveFromLibrary() }
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-            )
+                    .offset { IntOffset(dismissOffsetX.value.roundToInt(), 0) }
+                    .fillMaxWidth()
+                    .shadow(8.dp, RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.cardBg)
+                    .border(1.dp, colors.accentGreen.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                    .pointerInput(Unit) {
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                if (abs(dismissOffsetX.value) > 120f) {
+                                    undoScope.launch {
+                                        val target = if (dismissOffsetX.value > 0) 650f else -650f
+                                        dismissOffsetX.animateTo(target, tween(150))
+                                        viewModel.dismissLibraryUndo()
+                                        dismissOffsetX.snapTo(0f)
+                                    }
+                                } else {
+                                    undoScope.launch {
+                                        dismissOffsetX.animateTo(0f, spring())
+                                    }
+                                }
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                undoScope.launch {
+                                    dismissOffsetX.snapTo(dismissOffsetX.value + dragAmount)
+                                }
+                            }
+                        )
+                    }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Track removed from library",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "UNDO",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.accentGreen,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { viewModel.undoRemoveFromLibrary() }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
         }
-    }
     }
 }
 
@@ -628,6 +601,7 @@ fun TrackRowItem(
     tab: LibraryTab,
     modifier: Modifier = Modifier,
     onPlayToggle: () -> Unit,
+    onSeedRadio: () -> Unit = {},
     onRediscover: () -> Unit = {},
     onUnban: () -> Unit = {}
 ) {
@@ -642,7 +616,6 @@ fun TrackRowItem(
             .padding(horizontal = 6.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Clean Album Artwork (48dp rounded, downsampled for crisp low-memory lazy scrolling)
         val thumbContext = LocalContext.current
         val thumbRequest = remember(track.id, track.artworkUrl, thumbContext) {
             track.artworkUrl?.let { url ->
@@ -676,7 +649,7 @@ fun TrackRowItem(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Pause,
+                        imageVector = TunelyxIcons.Pause,
                         contentDescription = "Pause",
                         tint = Color.White,
                         modifier = Modifier.size(20.dp)
@@ -687,13 +660,13 @@ fun TrackRowItem(
 
         Spacer(modifier = Modifier.width(14.dp))
 
-        // Title & Artist info (clean typography and spacious layout)
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Text(
                 text = track.title,
+                style = MaterialTheme.typography.bodyLarge,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = if (isPlaying) colors.accentGreen else colors.textPrimary,
@@ -707,7 +680,7 @@ fun TrackRowItem(
             ) {
                 Text(
                     text = track.displayArtists().joinToString(", "),
-                    fontSize = 13.sp,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = colors.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -715,47 +688,67 @@ fun TrackRowItem(
                 )
                 Text(
                     text = "•",
-                    fontSize = 10.sp,
+                    style = MaterialTheme.typography.labelSmall,
                     color = colors.textTertiary
                 )
                 Text(
                     text = track.genre.displayName,
-                    fontSize = 11.sp,
+                    style = MaterialTheme.typography.labelSmall,
                     color = colors.textSecondary.copy(alpha = 0.8f),
                     maxLines = 1
                 )
             }
         }
 
-        // Action controls / Play affordance
         when (tab) {
             LibraryTab.LIKED, LibraryTab.BOOKMARKS -> {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(if (isPlaying) colors.accentGreen else colors.bgSurfaceElevated)
-                        .border(1.dp, if (isPlaying) colors.accentGreen else colors.borderSubtle, CircleShape),
-                    contentAlignment = Alignment.Center
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
-                        tint = if (isPlaying) colors.onAccent else colors.textPrimary,
-                        modifier = Modifier.size(17.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(colors.bgSurfaceElevated)
+                            .border(1.dp, colors.borderSubtle, CircleShape)
+                            .clickable { onSeedRadio() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = TunelyxIcons.Radio,
+                            contentDescription = "Seed Radio",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (isPlaying) colors.accentGreen else colors.bgSurfaceElevated)
+                            .border(1.dp, if (isPlaying) colors.accentGreen else colors.borderSubtle, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) TunelyxIcons.Pause else TunelyxIcons.Play,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = if (isPlaying) colors.onAccent else colors.textPrimary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
                 }
             }
             LibraryTab.COOLDOWN -> {
                 OutlinedButton(
                     onClick = onRediscover,
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     modifier = Modifier.height(32.dp),
                     shape = CircleShape,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, colors.accentGreen)
+                    border = BorderStroke(1.dp, colors.accentGreen)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Refresh,
+                        imageVector = TunelyxIcons.Refresh,
                         contentDescription = null,
                         tint = colors.accentGreen,
                         modifier = Modifier.size(14.dp)
@@ -763,7 +756,7 @@ fun TrackRowItem(
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "Rediscover",
-                        fontSize = 11.sp,
+                        style = MaterialTheme.typography.labelSmall,
                         color = colors.accentGreen,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -772,14 +765,14 @@ fun TrackRowItem(
             LibraryTab.DISLIKED -> {
                 Button(
                     onClick = onUnban,
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     modifier = Modifier.height(32.dp),
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accentRed)
                 ) {
                     Text(
                         text = "Unban",
-                        fontSize = 11.sp,
+                        style = MaterialTheme.typography.labelSmall,
                         color = Color.White,
                         fontWeight = FontWeight.SemiBold
                     )

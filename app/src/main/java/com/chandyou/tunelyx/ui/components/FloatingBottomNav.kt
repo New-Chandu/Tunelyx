@@ -20,15 +20,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,7 +34,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -53,10 +47,7 @@ import com.chandyou.tunelyx.ui.theme.TunelyxTheme
 enum class MainTab {
     DISCOVER,
     LIBRARY,
-    YOU;
-    companion object {
-        val ACCOUNT: MainTab get() = YOU
-    }
+    YOU
 }
 
 @Composable
@@ -84,7 +75,6 @@ fun FloatingBottomNav(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 1. Isolated Explore (Discover) Button
             val isHomeActive = currentTab == MainTab.DISCOVER
             val homeInteractionSource = remember { MutableInteractionSource() }
             val isHomePressed by homeInteractionSource.collectIsPressedAsState()
@@ -142,6 +132,7 @@ fun FloatingBottomNav(
                     if (showLabels) {
                         Text(
                             text = "Discover",
+                            style = MaterialTheme.typography.labelSmall,
                             fontSize = 10.sp,
                             fontWeight = if (isHomeActive) FontWeight.Bold else FontWeight.Medium,
                             color = if (isHomeActive) colors.accentGreen else colors.textSecondary
@@ -152,7 +143,6 @@ fun FloatingBottomNav(
 
             Spacer(modifier = Modifier.width(10.dp))
 
-            // 2. Grouped Capsule Pill (Library & You) with Apple Music-Style Sliding Indicator
             BoxWithConstraints(
                 modifier = Modifier
                     .height(50.dp)
@@ -170,30 +160,23 @@ fun FloatingBottomNav(
                 contentAlignment = Alignment.CenterStart
             ) {
                 val pillWidth = maxWidth / 2
-
-                // Target X offset for sliding active pill indicator
                 val targetOffsetFraction = when (currentTab) {
                     MainTab.LIBRARY -> 0f
                     MainTab.YOU -> 1f
-                    MainTab.DISCOVER -> -1f // Hidden off-stage
+                    MainTab.DISCOVER -> -1f
                 }
 
                 val animatedFraction by animateFloatAsState(
                     targetValue = targetOffsetFraction,
-                    animationSpec = spring(
-                        dampingRatio = 0.72f,
-                        stiffness = 320f
-                    ),
+                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
                     label = "slidingPillOffset"
                 )
 
-                // Gliding active pill background synced to active theme accent palette
                 if (currentTab != MainTab.DISCOVER) {
                     Box(
                         modifier = Modifier
                             .offset {
-                                val xPx = (animatedFraction * pillWidth.toPx()).toInt()
-                                IntOffset(xPx, 0)
+                                IntOffset((animatedFraction * pillWidth.toPx()).toInt(), 0)
                             }
                             .width(pillWidth)
                             .fillMaxHeight()
@@ -203,7 +186,6 @@ fun FloatingBottomNav(
                     )
                 }
 
-                // Interactive Tab Items
                 Row(modifier = Modifier.fillMaxSize()) {
                     NavGroupItem(
                         label = "Library",
@@ -288,6 +270,7 @@ private fun NavGroupItem(
             if (showLabels) {
                 Text(
                     text = label,
+                    style = MaterialTheme.typography.labelSmall,
                     fontSize = 10.sp,
                     fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
                     color = if (isActive) colors.accentGreen else colors.textSecondary

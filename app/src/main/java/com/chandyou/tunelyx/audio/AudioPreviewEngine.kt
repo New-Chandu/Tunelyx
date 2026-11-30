@@ -2,11 +2,13 @@
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -17,9 +19,18 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.analytics.PlayerId
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.TrackGroupArray
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection
+import androidx.media3.exoplayer.upstream.Allocator
 import com.chandyou.tunelyx.data.providers.YouTubeMusicProvider
-import com.chandyou.tunelyx.model.SwipeDirection
+import com.chandyou.tunelyx.model.ListenContext
+import com.chandyou.tunelyx.model.MusicProvider
+import com.chandyou.tunelyx.model.StreamBufferPreset
 import com.chandyou.tunelyx.model.Track
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -33,29 +44,41 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Collections
 import kotlin.math.ceil
 
 object AudioCacheManager {
-    private const val CACHE_MAX_BYTES = 120 * 1024 * 1024L // 120 MB LRU offline audio cache
+    private const val DEFAULT_CACHE_MAX_BYTES = 120 * 1024 * 1024L
     @Volatile
     private var simpleCache: SimpleCache? = null
 
     @Synchronized
-    fun getCache(context: Context): SimpleCache {
+    fun getCache(context: Context, maxCacheMb: Int = 120): SimpleCache {
         return simpleCache ?: run {
             val cacheFolder = File(context.applicationContext.cacheDir, "tunelyx_audio_cache")
             if (!cacheFolder.exists()) {
                 cacheFolder.mkdirs()
             }
-            val evictor = LeastRecentlyUsedCacheEvictor(CACHE_MAX_BYTES)
+            val limitBytes = (maxCacheMb.coerceIn(60, 250).toLong() * 1024L * 1024L)
+                .coerceAtLeast(DEFAULT_CACHE_MAX_BYTES / 2)
+            val evictor = LeastRecentlyUsedCacheEvictor(limitBytes)
             val databaseProvider = StandaloneDatabaseProvider(context.applicationContext)
             SimpleCache(cacheFolder, evictor, databaseProvider).also {
                 simpleCache = it
             }
         }
+    }
+
+    fun getCacheUsageBytes(context: Context): Long {
+        val cacheFolder = File(context.applicationContext.cacheDir, "tunelyx_audio_cache")
+        if (!cacheFolder.exists() || !cacheFolder.isDirectory) return 0L
+        var total = 0L
+        cacheFolder.walkTopDown().forEach { file ->
+            if (file.isFile) {
+                total += file.length()
+            }
+        }
+        return total
     }
 
     @Synchronized
@@ -73,12 +96,79 @@ object AudioCacheManager {
     }
 }
 
-class AudioPreviewEngine(private val context: Context) {
+/**
+ * Explicit [LoadControl] forwarder around [DefaultLoadControl] that caps buffered media
+ * around 31.5 seconds. Avoids Kotlin `by` delegation because Kotlin does not forward Java
+ * `default` interface methods (such as `getBackBufferDurationUs(PlayerId)` in Media3).
+ */
+internal class PreviewCapLoadControl(
+    private val delegate: LoadControl,
+    private val maxBufferedPositionUs: Long = (AudioPreviewEngine.MAX_PREVIEW_MS + 1500L) * 1000L
+) : LoadControl {
+
+    override fun onPrepared(playerId: PlayerId) {
+        delegate.onPrepared(playerId)
+    }
+
+    override fun onTracksSelected(
+        parameters: LoadControl.Parameters,
+        trackGroups: TrackGroupArray,
+        trackSelections: Array<out ExoTrackSelection?>
+    ) {
+        delegate.onTracksSelected(parameters, trackGroups, trackSelections)
+    }
+
+    override fun onStopped(playerId: PlayerId) {
+        delegate.onStopped(playerId)
+    }
+
+    override fun onReleased(playerId: PlayerId) {
+        delegate.onReleased(playerId)
+    }
+
+    override fun getAllocator(): Allocator = delegate.allocator
+
+    override fun getBackBufferDurationUs(playerId: PlayerId): Long =
+        delegate.getBackBufferDurationUs(playerId)
+
+    override fun retainBackBufferFromKeyframe(playerId: PlayerId): Boolean =
+        delegate.retainBackBufferFromKeyframe(playerId)
+
+    override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
+        val bufferedEndUs = parameters.playbackPositionUs + parameters.bufferedDurationUs
+        if (bufferedEndUs >= maxBufferedPositionUs) {
+            return false
+        }
+        return delegate.shouldContinueLoading(parameters)
+    }
+
+    override fun shouldContinuePreloading(
+        timeline: Timeline,
+        mediaPeriodId: MediaSource.MediaPeriodId,
+        bufferedDurationUs: Long
+    ): Boolean {
+        if (bufferedDurationUs >= maxBufferedPositionUs) {
+            return false
+        }
+        return delegate.shouldContinuePreloading(timeline, mediaPeriodId, bufferedDurationUs)
+    }
+
+    override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean =
+        delegate.shouldStartPlayback(parameters)
+}
+
+class AudioPreviewEngine(
+    private val context: Context,
+    initialBufferPreset: StreamBufferPreset = StreamBufferPreset.BALANCED,
+    private var diskCacheLimitMb: Int = 120
+) {
 
     companion object {
         const val MAX_PREVIEW_MS = 30_000L
+        private const val PREWARM_BYTES = 131_072L
     }
 
+    private var currentBufferPreset: StreamBufferPreset = initialBufferPreset
     private var exoPlayer: ExoPlayer? = null
     private var progressTrackingJob: Job? = null
     private var slowBufferingJob: Job? = null
@@ -86,9 +176,47 @@ class AudioPreviewEngine(private val context: Context) {
     private var streamLoadJob: Job? = null
     private var hasAttemptedFallback = false
     private val warmedUrls = Collections.synchronizedSet(LinkedHashSet<String>())
+
+    // Listen-dwell telemetry for personalized affinity weighting
+    private var telemetryTrackId: String? = null
+    private var accumulatedListenMs: Long = 0L
+    private var playSegmentStartedElapsedMs: Long = 0L
+    private var telemetryDidScrub: Boolean = false
+    private var telemetryLoopCount: Int = 0
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob() + CoroutineExceptionHandler { _, throwable ->
-        android.util.Log.e("AudioPreviewEngine", "Silent coroutine error in audio engine", throwable)
+        android.util.Log.e("AudioPreviewEngine", "Coroutine error in audio engine", throwable)
     })
+
+    var onTrackPreviewResolved: ((trackId: String, resolvedUrl: String) -> Unit)? = null
+    var onPreviewLoopCompleted: (() -> Unit)? = null
+
+    private val ytmHttpDataSourceFactory = DefaultHttpDataSource.Factory()
+        .setUserAgent(YouTubeMusicProvider.YTM_STREAM_USER_AGENT)
+        .setAllowCrossProtocolRedirects(true)
+        .setConnectTimeoutMs(8000)
+        .setReadTimeoutMs(10000)
+
+    private val defaultHttpDataSourceFactory = DefaultHttpDataSource.Factory()
+        .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+        .setAllowCrossProtocolRedirects(true)
+        .setConnectTimeoutMs(8000)
+        .setReadTimeoutMs(10000)
+
+    private val prewarmYtmFactory = DefaultHttpDataSource.Factory()
+        .setUserAgent(YouTubeMusicProvider.YTM_STREAM_USER_AGENT)
+        .setAllowCrossProtocolRedirects(true)
+        .setConnectTimeoutMs(4000)
+        .setReadTimeoutMs(5000)
+
+    private val prewarmDefaultFactory = DefaultHttpDataSource.Factory()
+        .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+        .setAllowCrossProtocolRedirects(true)
+        .setConnectTimeoutMs(4000)
+        .setReadTimeoutMs(5000)
+
+    private val prewarmRoutingFactory = DataSource.Factory {
+        createLazyRoutingDataSource(prewarmYtmFactory, prewarmDefaultFactory)
+    }
 
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
@@ -132,61 +260,99 @@ class AudioPreviewEngine(private val context: Context) {
         initExoPlayer()
     }
 
+    private fun createLazyRoutingDataSource(
+        ytmFactory: DataSource.Factory,
+        defaultFactory: DataSource.Factory
+    ): DataSource = object : DataSource {
+        private var activeSource: DataSource? = null
+        private val pendingListeners = mutableListOf<TransferListener>()
+
+        override fun addTransferListener(transferListener: TransferListener) {
+            pendingListeners.add(transferListener)
+            activeSource?.addTransferListener(transferListener)
+        }
+
+        override fun open(dataSpec: DataSpec): Long {
+            val uriStr = dataSpec.uri.toString()
+            val factory = if (uriStr.contains("googlevideo.com") || uriStr.contains("youtube.com")) {
+                DefaultHttpDataSource.Factory()
+                    .setUserAgent(YouTubeMusicProvider.userAgentForStreamUrl(uriStr))
+                    .setAllowCrossProtocolRedirects(true)
+                    .setConnectTimeoutMs(8000)
+                    .setReadTimeoutMs(10000)
+            } else {
+                defaultFactory
+            }
+            val created = factory.createDataSource()
+            pendingListeners.forEach { created.addTransferListener(it) }
+            activeSource = created
+            return created.open(dataSpec)
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+            activeSource?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+
+        override fun getUri(): Uri? = activeSource?.uri
+
+        override fun getResponseHeaders(): Map<String, List<String>> =
+            activeSource?.responseHeaders ?: emptyMap()
+
+        override fun close() {
+            activeSource?.close()
+            activeSource = null
+        }
+    }
+
+    fun updateBufferPreset(preset: StreamBufferPreset) {
+        if (currentBufferPreset == preset) return
+        currentBufferPreset = preset
+        val activeTrack = _currentTrack.value
+        val wasPlaying = _isPlaying.value
+        progressTrackingJob?.cancel()
+        slowBufferingJob?.cancel()
+        exoPlayer?.release()
+        exoPlayer = null
+        initExoPlayer()
+        if (activeTrack != null && wasPlaying) {
+            playTrack(activeTrack)
+        }
+    }
+
     private fun initExoPlayer() {
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        val lowLatencyLoadControl = DefaultLoadControl.Builder()
+        // Cap upstream network reads around ~31.5s of audio while applying the selected stream buffer preset
+        val baseLoadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                1500,  // minBufferMs (steady playback buffer)
-                15000, // maxBufferMs (pre-buffers up to 15s to prevent mid-song stalls)
-                250,   // bufferForPlaybackMs (instant 250ms startup latency)
-                500    // bufferForPlaybackAfterRebufferMs
+                currentBufferPreset.minBufferMs,
+                currentBufferPreset.maxBufferMs,
+                currentBufferPreset.playbackStartMs,
+                currentBufferPreset.rebufferMs
             )
             .setPrioritizeTimeOverSizeThresholds(true)
+            .setBackBuffer(0, false)
             .build()
 
-        val ytmHttpDataSourceFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(YouTubeMusicProvider.YTM_STREAM_USER_AGENT)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(8000)
-            .setReadTimeoutMs(10000)
+        val previewLoadControl = PreviewCapLoadControl(
+            delegate = baseLoadControl,
+            maxBufferedPositionUs = (MAX_PREVIEW_MS + 1500L) * 1000L
+        )
 
-        val defaultHttpDataSourceFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(8000)
-            .setReadTimeoutMs(10000)
-
-        val routingDataSourceFactory = DataSource.Factory {
-            val ytmSource = ytmHttpDataSourceFactory.createDataSource()
-            val defaultSource = defaultHttpDataSourceFactory.createDataSource()
-            object : DataSource {
-                private var activeSource: DataSource = defaultSource
-                override fun addTransferListener(transferListener: TransferListener) {
-                    ytmSource.addTransferListener(transferListener)
-                    defaultSource.addTransferListener(transferListener)
-                }
-                override fun open(dataSpec: DataSpec): Long {
-                    val uriStr = dataSpec.uri.toString()
-                    activeSource = if (uriStr.contains("googlevideo.com") || uriStr.contains("youtube.com")) {
-                        ytmSource
-                    } else {
-                        defaultSource
-                    }
-                    return activeSource.open(dataSpec)
-                }
-                override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
-                    activeSource.read(buffer, offset, length)
-                override fun getUri() = activeSource.uri
-                override fun getResponseHeaders() = activeSource.responseHeaders
-                override fun close() = activeSource.close()
-            }
+        // Disable video track selection at the ExoPlayer layer so only audio tracks can ever be fetched
+        val audioOnlyTrackSelector = DefaultTrackSelector(context).apply {
+            parameters = buildUponParameters()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                .build()
         }
 
-        val audioCache = AudioCacheManager.getCache(context)
+        val routingDataSourceFactory = DataSource.Factory {
+            createLazyRoutingDataSource(ytmHttpDataSourceFactory, defaultHttpDataSourceFactory)
+        }
+
+        val audioCache = AudioCacheManager.getCache(context, diskCacheLimitMb)
         val cacheDataSourceFactory = CacheDataSource.Factory()
             .setCache(audioCache)
             .setUpstreamDataSourceFactory(routingDataSourceFactory)
@@ -196,13 +362,37 @@ class AudioPreviewEngine(private val context: Context) {
             .setDataSourceFactory(cacheDataSourceFactory)
 
         exoPlayer = ExoPlayer.Builder(context)
+            .setTrackSelector(audioOnlyTrackSelector)
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttributes, true)
-            .setLoadControl(lowLatencyLoadControl)
+            .setLoadControl(previewLoadControl)
             .build().apply {
                 repeatMode = Player.REPEAT_MODE_ONE
                 volume = 1.0f
                 addListener(object : Player.Listener {
+                    override fun onIsPlayingChanged(isPlayingNow: Boolean) {
+                        val nowElapsed = SystemClock.elapsedRealtime()
+                        if (isPlayingNow) {
+                            if (playSegmentStartedElapsedMs == 0L) {
+                                playSegmentStartedElapsedMs = nowElapsed
+                            }
+                        } else if (playSegmentStartedElapsedMs > 0L) {
+                            accumulatedListenMs += (nowElapsed - playSegmentStartedElapsedMs).coerceAtLeast(0L)
+                            playSegmentStartedElapsedMs = 0L
+                        }
+                    }
+
+                    override fun onPositionDiscontinuity(
+                        oldPosition: Player.PositionInfo,
+                        newPosition: Player.PositionInfo,
+                        reason: Int
+                    ) {
+                        if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                            telemetryLoopCount++
+                            onPreviewLoopCompleted?.invoke()
+                        }
+                    }
+
                     override fun onPlaybackStateChanged(playbackState: Int) {
                         when (playbackState) {
                             Player.STATE_BUFFERING -> {
@@ -231,10 +421,12 @@ class AudioPreviewEngine(private val context: Context) {
                                 _playbackProgress.value = (pos.toFloat() / cappedDur).coerceIn(0f, 1f)
                                 val remMs = (cappedDur - pos).coerceAtLeast(0L)
                                 _secondsRemaining.value = ceil(remMs / 1000.0).toInt().coerceAtLeast(0)
+                                if (_isPlaying.value) {
+                                    startProgressTimer()
+                                }
                             }
                             Player.STATE_ENDED -> {
                                 slowBufferingJob?.cancel()
-                                // Enforce continuous loop even on edge streams where EOS fires instead of repeat
                                 if (_isPlaying.value && _currentTrack.value != null) {
                                     exoPlayer?.seekTo(0L)
                                     exoPlayer?.play()
@@ -245,13 +437,26 @@ class AudioPreviewEngine(private val context: Context) {
 
                     override fun onPlayerError(error: PlaybackException) {
                         slowBufferingJob?.cancel()
+                        progressTrackingJob?.cancel()
                         val track = _currentTrack.value
-                        if (track != null && track.provider == com.chandyou.tunelyx.model.MusicProvider.YOUTUBE_MUSIC && !hasAttemptedFallback) {
+                        val playedPositionMs = exoPlayer?.currentPosition ?: 0L
+                        // Only fall back to another preview source if initial load failed before playback began.
+                        // Switching mid-song after 5-6s would restart playback from 0:00 of a different highlight clip.
+                        if (track != null &&
+                            track.provider == MusicProvider.YOUTUBE_MUSIC &&
+                            !hasAttemptedFallback &&
+                            !_isAudioReady.value &&
+                            playedPositionMs < 1500L
+                        ) {
                             hasAttemptedFallback = true
                             streamLoadJob?.cancel()
                             streamLoadJob = scope.launch {
                                 try {
-                                    val fallback = YouTubeMusicProvider.resolveCrossProviderPreview(track.title, track.artist, track.language)
+                                    val fallback = YouTubeMusicProvider.resolveCrossProviderPreview(
+                                        track.title,
+                                        track.artist,
+                                        track.language
+                                    )
                                     if (!fallback.isNullOrBlank() && _currentTrack.value?.id == track.id) {
                                         _streamingError.value = null
                                         startExoPlayerWithUri(track, fallback)
@@ -291,12 +496,17 @@ class AudioPreviewEngine(private val context: Context) {
         slowBufferingJob?.cancel()
         streamLoadJob?.cancel()
         hasAttemptedFallback = false
+        telemetryTrackId = track.id
+        accumulatedListenMs = 0L
+        playSegmentStartedElapsedMs = 0L
+        telemetryDidScrub = false
+        telemetryLoopCount = 0
         _currentTrack.value = track
         _streamingError.value = null
         _networkWarning.value = null
         _isAudioReady.value = false
         _isPlaying.value = true
-        // Never expose > 30s full duration before player settles; default preview length is 30s (or shorter clip duration)
+
         val initialDurationMs = if (track.durationSeconds in 1..30) {
             track.durationSeconds * 1000L
         } else {
@@ -307,12 +517,31 @@ class AudioPreviewEngine(private val context: Context) {
         _secondsRemaining.value = (initialDurationMs / 1000L).toInt()
         _playbackProgress.value = 0f
 
-        startProgressTimer()
-
         val rawUrl = track.previewUrl
         if (rawUrl.isNullOrEmpty()) {
-            _streamingError.value = "No audio stream available for ${track.title} on ${track.provider.displayName}."
-            _isPlaying.value = false
+            // Lazy cross-provider preview resolution for imported tracks lacking a stream URL
+            streamLoadJob = scope.launch {
+                try {
+                    val resolved = YouTubeMusicProvider.resolveCrossProviderPreview(
+                        title = track.title,
+                        artist = track.artist,
+                        language = track.language
+                    )
+                    if (_currentTrack.value?.id != track.id) return@launch
+                    if (!resolved.isNullOrBlank()) {
+                        onTrackPreviewResolved?.invoke(track.id, resolved)
+                        startExoPlayerWithUri(track.copy(previewUrl = resolved), resolved)
+                    } else {
+                        _streamingError.value = "No audio preview found for ${track.title}."
+                        _isPlaying.value = false
+                    }
+                } catch (_: Exception) {
+                    if (_currentTrack.value?.id == track.id) {
+                        _streamingError.value = "Unable to resolve audio preview for ${track.title}."
+                        _isPlaying.value = false
+                    }
+                }
+            }
             return
         }
 
@@ -330,7 +559,11 @@ class AudioPreviewEngine(private val context: Context) {
                     if (!res.streamUrl.isNullOrBlank()) {
                         startExoPlayerWithUri(track, res.streamUrl)
                     } else {
-                        val fallback = YouTubeMusicProvider.resolveCrossProviderPreview(track.title, track.artist, track.language)
+                        val fallback = YouTubeMusicProvider.resolveCrossProviderPreview(
+                            track.title,
+                            track.artist,
+                            track.language
+                        )
                         if (!fallback.isNullOrBlank() && _currentTrack.value?.id == track.id) {
                             startExoPlayerWithUri(track, fallback)
                         } else {
@@ -350,6 +583,16 @@ class AudioPreviewEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Automatically retries playback when OS connectivity returns after a streaming error.
+     */
+    fun retryOnNetworkRestored() {
+        val active = _currentTrack.value ?: return
+        if (_streamingError.value != null && !_isPlaying.value) {
+            playTrack(active)
+        }
+    }
+
     private fun startExoPlayerWithUri(track: Track, streamUri: String) {
         try {
             val clipping = MediaItem.ClippingConfiguration.Builder()
@@ -366,100 +609,85 @@ class AudioPreviewEngine(private val context: Context) {
             exoPlayer?.prepare()
             exoPlayer?.seekTo(0L)
             exoPlayer?.play()
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             _streamingError.value = "Internal player error while loading ${track.title}."
             _isPlaying.value = false
         }
     }
 
-    /**
-     * Seeks playback to a normalized [fraction] in [0f, 1f] of the capped (<= 30s) preview.
-     */
     fun seekToFraction(fraction: Float) {
         val clamped = fraction.coerceIn(0f, 1f)
         val playerDur = exoPlayer?.duration?.takeIf { it > 0L && it != C.TIME_UNSET }?.coerceAtMost(MAX_PREVIEW_MS)
         val totalMs = playerDur ?: _previewDurationMs.value.coerceAtMost(MAX_PREVIEW_MS)
         if (totalMs <= 0L) return
-        val targetMs = (clamped * totalMs).toLong().coerceIn(0L, totalMs)
+        seekToPositionMs((clamped * totalMs).toLong(), totalMs)
+    }
+
+    fun seekToPositionMs(positionMs: Long, knownTotalMs: Long? = null) {
+        val playerDur = exoPlayer?.duration?.takeIf { it > 0L && it != C.TIME_UNSET }?.coerceAtMost(MAX_PREVIEW_MS)
+        val totalMs = knownTotalMs ?: playerDur ?: _previewDurationMs.value.coerceAtMost(MAX_PREVIEW_MS)
+        if (totalMs <= 0L) return
+        telemetryDidScrub = true
+        val targetMs = positionMs.coerceIn(0L, totalMs)
         exoPlayer?.seekTo(targetMs)
         _currentPositionMs.value = targetMs
-        _playbackProgress.value = clamped
+        _playbackProgress.value = (targetMs.toFloat() / totalMs).coerceIn(0f, 1f)
         val remMs = (totalMs - targetMs).coerceAtLeast(0L)
         _secondsRemaining.value = ceil(remMs / 1000.0).toInt().coerceAtLeast(0)
     }
 
-    /**
-     * Predictive deck prefetching: pre-resolves stream URLs and pre-caches the initial
-     * audio bytes into Media3 SimpleCache for up to 3 upcoming cards off the main thread.
-     * Note: YouTube Music tracks are only prewarmed if their stream URL is already cached
-     * to avoid consuming InnerTube rate-limit slots on background cards.
-     */
-    fun prewarmTracks(tracks: List<Track>) {
-        if (tracks.isEmpty()) return
+    fun prewarmTracks(tracks: List<Track>, allowPrewarm: Boolean = true) {
+        if (!allowPrewarm || tracks.isEmpty()) return
         prewarmJob?.cancel()
         prewarmJob = scope.launch(Dispatchers.IO) {
             try {
-                val audioCache = AudioCacheManager.getCache(context)
-                for (track in tracks.take(3)) {
+                val audioCache = AudioCacheManager.getCache(context, diskCacheLimitMb)
+                val cacheFactory = CacheDataSource.Factory()
+                    .setCache(audioCache)
+                    .setUpstreamDataSourceFactory(prewarmRoutingFactory)
+                    .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+                for (track in tracks.take(2)) {
                     if (!isActive) break
                     val rawUrl = track.previewUrl ?: continue
-                    val resolvedUrl = if (YouTubeMusicProvider.isYtmPreviewUri(rawUrl)) {
+                    if (YouTubeMusicProvider.isYtmPreviewUri(rawUrl)) {
                         val vid = YouTubeMusicProvider.extractVideoId(rawUrl) ?: continue
-                        YouTubeMusicProvider.getCachedStreamUrl(vid) ?: continue
-                    } else {
-                        rawUrl
+                        if (YouTubeMusicProvider.getCachedStreamUrl(vid) == null &&
+                            YouTubeMusicProvider.remainingCooldownSeconds() == 0L
+                        ) {
+                            // Pre-resolve the direct YTM audio URL without writing a partial byte range to
+                            // SimpleCache, preventing googlevideo range-continuation errors after ~5-6 seconds.
+                            YouTubeMusicProvider.resolveAudioStreamUrl(vid, track)
+                        }
+                        continue
                     }
+                    val resolvedUrl = rawUrl
                     if (!resolvedUrl.startsWith("https://")) continue
-                    if (!warmedUrls.add(resolvedUrl)) continue
-                    if (warmedUrls.size > 50) {
-                        try {
-                            synchronized(warmedUrls) {
-                                val it = warmedUrls.iterator()
-                                if (it.hasNext()) { it.next(); it.remove() }
-                            }
-                        } catch (_: Exception) {}
+                    if (warmedUrls.contains(resolvedUrl)) continue
+                    if (audioCache.isCached(resolvedUrl, 0L, 65536L)) {
+                        recordWarmedUrl(resolvedUrl)
+                        continue
                     }
 
-                    // Pre-buffer initial audio segment directly into Media3 SimpleCache
                     var cacheSource: DataSource? = null
                     try {
                         val dataSpec = DataSpec.Builder()
                             .setUri(Uri.parse(resolvedUrl))
-                            .setLength(131072L) // 128 KB initial buffer for instant 0ms start
+                            .setLength(PREWARM_BYTES)
                             .build()
 
-                        val ytmSource = DefaultHttpDataSource.Factory()
-                            .setUserAgent(YouTubeMusicProvider.YTM_STREAM_USER_AGENT)
-                            .setAllowCrossProtocolRedirects(true)
-                            .setConnectTimeoutMs(4000)
-                            .setReadTimeoutMs(5000)
-
-                        val defaultSource = DefaultHttpDataSource.Factory()
-                            .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
-                            .setAllowCrossProtocolRedirects(true)
-                            .setConnectTimeoutMs(4000)
-                            .setReadTimeoutMs(5000)
-
-                        val upstream = if (resolvedUrl.contains("googlevideo.com") || resolvedUrl.contains("youtube.com")) {
-                            ytmSource
-                        } else {
-                            defaultSource
-                        }
-
-                        val cacheSourceInstance = CacheDataSource.Factory()
-                            .setCache(audioCache)
-                            .setUpstreamDataSourceFactory(upstream)
-                            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-                            .createDataSource()
-                        cacheSource = cacheSourceInstance
-
-                        cacheSourceInstance.open(dataSpec)
+                        val source = cacheFactory.createDataSource()
+                        cacheSource = source
+                        source.open(dataSpec)
                         val buf = ByteArray(8192)
                         var bytesRead = 0
-                        while (isActive && bytesRead < 131072) {
-                            val read = cacheSourceInstance.read(buf, 0, buf.size)
+                        while (isActive && bytesRead < PREWARM_BYTES) {
+                            val read = source.read(buf, 0, buf.size)
                             if (read == C.RESULT_END_OF_INPUT || read <= 0) break
                             bytesRead += read
+                        }
+                        if (bytesRead > 0) {
+                            recordWarmedUrl(resolvedUrl)
                         }
                     } catch (_: Exception) {
                         // Best-effort predictive audio cache fill
@@ -471,9 +699,16 @@ class AudioPreviewEngine(private val context: Context) {
         }
     }
 
-    fun prewarmTrack(track: Track?) {
-        if (track != null) {
-            prewarmTracks(listOf(track))
+    private fun recordWarmedUrl(url: String) {
+        synchronized(warmedUrls) {
+            if (warmedUrls.size >= 50) {
+                val it = warmedUrls.iterator()
+                if (it.hasNext()) {
+                    it.next()
+                    it.remove()
+                }
+            }
+            warmedUrls.add(url)
         }
     }
 
@@ -481,6 +716,8 @@ class AudioPreviewEngine(private val context: Context) {
         AudioCacheManager.clearCache()
         warmedUrls.clear()
     }
+
+    fun measureCacheUsageBytes(): Long = AudioCacheManager.getCacheUsageBytes(context)
 
     fun togglePlayPause() {
         if (_isPlaying.value) {
@@ -491,17 +728,23 @@ class AudioPreviewEngine(private val context: Context) {
     }
 
     fun resume() {
-        if (_currentTrack.value != null) {
-            _isPlaying.value = true
-            if (exoPlayer?.playbackState == Player.STATE_ENDED) {
-                exoPlayer?.seekTo(0L)
-            }
-            exoPlayer?.play()
-            startProgressTimer(resumeFromCurrent = true)
+        val active = _currentTrack.value ?: return
+        if (_streamingError.value != null) {
+            playTrack(active)
+            return
+        }
+        _isPlaying.value = true
+        if (exoPlayer?.playbackState == Player.STATE_ENDED) {
+            exoPlayer?.seekTo(0L)
+        }
+        exoPlayer?.play()
+        if (_isAudioReady.value) {
+            startProgressTimer()
         }
     }
 
     fun pause() {
+        flushActiveListenTime()
         _isPlaying.value = false
         slowBufferingJob?.cancel()
         exoPlayer?.pause()
@@ -509,9 +752,15 @@ class AudioPreviewEngine(private val context: Context) {
     }
 
     fun stop() {
+        flushActiveListenTime()
         _isPlaying.value = false
         _isAudioReady.value = false
-        _currentTrack.value = null // Clears selected track so mini-player and preview dismiss completely
+        _currentTrack.value = null
+        telemetryTrackId = null
+        accumulatedListenMs = 0L
+        telemetryDidScrub = false
+        telemetryLoopCount = 0
+        streamLoadJob?.cancel()
         slowBufferingJob?.cancel()
         prewarmJob?.cancel()
         exoPlayer?.stop()
@@ -521,6 +770,29 @@ class AudioPreviewEngine(private val context: Context) {
         _currentPositionMs.value = 0L
         _secondsRemaining.value = 0
         _networkWarning.value = null
+        _streamingError.value = null
+    }
+
+    private fun flushActiveListenTime() {
+        if (playSegmentStartedElapsedMs > 0L) {
+            accumulatedListenMs += (SystemClock.elapsedRealtime() - playSegmentStartedElapsedMs).coerceAtLeast(0L)
+            playSegmentStartedElapsedMs = 0L
+        }
+    }
+
+    /**
+     * Captures a snapshot of how long the user listened, scrubbed, or replayed the active track.
+     */
+    fun captureListenContext(trackId: String? = _currentTrack.value?.id): ListenContext {
+        if (trackId == null || telemetryTrackId != trackId) return ListenContext()
+        val liveExtra = if (playSegmentStartedElapsedMs > 0L) {
+            (SystemClock.elapsedRealtime() - playSegmentStartedElapsedMs).coerceAtLeast(0L)
+        } else 0L
+        return ListenContext(
+            listenedMs = (accumulatedListenMs + liveExtra).coerceAtLeast(0L),
+            didScrub = telemetryDidScrub,
+            loopCount = telemetryLoopCount
+        )
     }
 
     fun toggleMute() {
@@ -528,12 +800,11 @@ class AudioPreviewEngine(private val context: Context) {
         exoPlayer?.volume = if (_isMuted.value) 0f else 1.0f
     }
 
-    private fun startProgressTimer(resumeFromCurrent: Boolean = false) {
+    private fun startProgressTimer() {
         progressTrackingJob?.cancel()
         progressTrackingJob = scope.launch {
-            val intervalMs = 100L
             while (isActive && _isPlaying.value) {
-                delay(intervalMs)
+                delay(100L)
                 val playerDur = exoPlayer?.duration
                     ?.takeIf { it > 0L && it != C.TIME_UNSET }
                     ?.coerceIn(1000L, MAX_PREVIEW_MS)

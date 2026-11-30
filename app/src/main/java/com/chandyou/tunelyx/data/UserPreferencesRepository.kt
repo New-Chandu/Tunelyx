@@ -6,11 +6,12 @@ import com.chandyou.tunelyx.model.ArtistAffinity
 import com.chandyou.tunelyx.model.Genre
 import com.chandyou.tunelyx.model.HapticIntensity
 import com.chandyou.tunelyx.model.HistoryRecord
-import com.chandyou.tunelyx.model.Mood
 import com.chandyou.tunelyx.model.MusicProvider
-import com.chandyou.tunelyx.model.SaveTarget
+import com.chandyou.tunelyx.model.PreloadMode
+import com.chandyou.tunelyx.model.StreamBufferPreset
 import com.chandyou.tunelyx.model.SwipeDirection
 import com.chandyou.tunelyx.model.Track
+import com.chandyou.tunelyx.model.TrackStyle
 import com.chandyou.tunelyx.ui.theme.AccentColorPreset
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,11 +24,17 @@ interface UserPreferencesProvider {
     val blockedArtists: Set<String>
     val blockedKeywords: Set<String>
     var savedArtistAffinities: Map<String, ArtistAffinity>
+    var savedLanguageAffinities: Map<String, Int>
+        get() = emptyMap()
+        set(_) {}
+    var savedStyleAffinities: Map<TrackStyle, Int>
+        get() = emptyMap()
+        set(_) {}
 }
 
 class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
     private val prefs: SharedPreferences = context.getSharedPreferences("tunelyx_prefs", Context.MODE_PRIVATE)
-    private val dbHelper = TunelyxDbHelper(context)
+    internal val dbHelper = TunelyxDbHelper(context)
 
     companion object {
         private const val KEY_FIRST_BOOT = "key_first_boot_completed"
@@ -40,21 +47,30 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
         private const val KEY_IMMERSIVE_MODE = "key_immersive_mode"
         private const val KEY_IMMERSIVE_DOCK = "key_immersive_dock"
         private const val KEY_DOCK_SHOW_LABELS = "key_dock_show_labels"
-        private const val KEY_SAVE_TARGET = "key_save_target"
         private const val KEY_TOTAL_SWIPES = "key_total_swipes"
         private const val KEY_AFFINITY_MAP = "key_affinity_map"
         private const val KEY_ARTIST_AFFINITIES = "key_artist_affinities"
         private const val KEY_LANGUAGE_AFFINITIES = "key_language_affinities"
+        private const val KEY_STYLE_AFFINITIES = "key_style_affinities"
         private const val KEY_AUTO_UPDATE_CHECK = "key_auto_update_check"
+        private const val KEY_USER_NAME = "key_user_name"
+        private const val KEY_DISCORD_RPC_ENABLED = "key_discord_rpc_enabled"
+        private const val KEY_DISCORD_SHOW_SONG = "key_discord_show_song"
+        private const val KEY_DISCORD_SHOW_SCROLLING = "key_discord_show_scrolling"
+        private const val KEY_DISCORD_SCROLLING_TEXT = "key_discord_scrolling_text"
+        private const val KEY_DISCORD_STATUS = "key_discord_status"
+        private const val KEY_DISCORD_ACCOUNT_NAME = "key_discord_account_name"
+        private const val KEY_DISCORD_ACTIVITY_TYPE = "key_discord_activity_type"
+        private const val KEY_DISCORD_SHOW_COVER = "key_discord_show_cover"
+        private const val KEY_DISCORD_APP_ID = "key_discord_app_id"
+        private const val KEY_GENRE_TRENDS_EXPANDED = "key_genre_trends_expanded"
 
         // Legacy SharedPreferences keys for one-time SQLite migration
         private const val LEGACY_KEY_HISTORY = "key_swipe_history"
         private const val LEGACY_KEY_INAPP_SAVED = "key_inapp_saved"
 
         val AVAILABLE_SONG_LANGUAGES = listOf(
-            "Hindi", "English", "Punjabi", "Haryanvi",
-            "Bhojpuri", "Tamil", "Telugu", "Bengali",
-            "Gujarati", "Marathi", "Kannada", "Malayalam"
+            "Hindi", "English", "Punjabi", "Haryanvi"
         )
 
         val AVAILABLE_APP_LANGUAGES = listOf("English", "Hindi")
@@ -75,21 +91,16 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
                     val trackId = obj.getString("trackId")
                     val actionName = obj.getString("action")
                     val timestamp = obj.getLong("timestamp")
-                    val action = try {
-                        if (actionName == "LIKE_SPOTIFY") SwipeDirection.LIKE else SwipeDirection.valueOf(actionName)
-                    } catch (e: Exception) {
-                        SwipeDirection.LIKE
-                    }
+                    val action = when (actionName) {
+                        "LIKE_SPOTIFY" -> SwipeDirection.LIKE
+                        else -> runCatching { SwipeDirection.valueOf(actionName) }.getOrNull()
+                    } ?: continue
                     val providerName = obj.optString("provider", MusicProvider.JIOSAAVN.name)
-                    val provider = try {
-                        MusicProvider.valueOf(providerName)
-                    } catch (e: Exception) {
-                        MusicProvider.JIOSAAVN
-                    }
+                    val provider = runCatching { MusicProvider.valueOf(providerName) }.getOrDefault(MusicProvider.JIOSAAVN)
                     val title = obj.optString("title", "")
                     val artist = obj.optString("artist", "")
                     val genreName = obj.optString("genre", Genre.BOLLYWOOD.name)
-                    val genre = try { Genre.valueOf(genreName) } catch (e: Exception) { Genre.BOLLYWOOD }
+                    val genre = runCatching { Genre.valueOf(genreName) }.getOrDefault(Genre.BOLLYWOOD)
                     val artworkUrl = obj.optString("artworkUrl").takeIf { it.isNotEmpty() }
                     val previewUrl = obj.optString("previewUrl").takeIf { it.isNotEmpty() }
                     val album = obj.optString("album").takeIf { it.isNotEmpty() }
@@ -123,7 +134,7 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
                     val title = obj.getString("title")
                     val artist = obj.getString("artist")
                     val genreName = obj.optString("genre", Genre.BOLLYWOOD.name)
-                    val genre = try { Genre.valueOf(genreName) } catch (e: Exception) { Genre.BOLLYWOOD }
+                    val genre = runCatching { Genre.valueOf(genreName) }.getOrDefault(Genre.BOLLYWOOD)
                     val duration = obj.optInt("durationSeconds", 30)
                     val preview = obj.optString("previewUrl").takeIf { it.isNotEmpty() }
                     val glowVal = obj.optLong("glowColor", genre.baseColor.value.toLong())
@@ -133,11 +144,7 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
                     val album = obj.optString("album").takeIf { it.isNotEmpty() }
                     val language = obj.optString("language").takeIf { it.isNotEmpty() }
                     val providerName = obj.optString("provider", MusicProvider.JIOSAAVN.name)
-                    val provider = try {
-                        MusicProvider.valueOf(providerName)
-                    } catch (e: Exception) {
-                        MusicProvider.JIOSAAVN
-                    }
+                    val provider = runCatching { MusicProvider.valueOf(providerName) }.getOrDefault(MusicProvider.JIOSAAVN)
                     val coverGradient = listOf(genre.baseColor, glowColor)
                     trackList.add(
                         Track(
@@ -146,8 +153,6 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
                             artist = artist,
                             genre = genre,
                             durationSeconds = duration,
-                            bpm = null,
-                            musicalKey = null,
                             previewUrl = preview,
                             coverGradient = coverGradient,
                             glowColor = glowColor,
@@ -172,8 +177,18 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
         set(value) = prefs.edit().putBoolean(KEY_FIRST_BOOT, value).apply()
 
     var songLanguages: Set<String>
-        get() = prefs.getStringSet(KEY_SONG_LANGUAGES, setOf("Hindi")) ?: setOf("Hindi")
-        set(value) = prefs.edit().putStringSet(KEY_SONG_LANGUAGES, value).apply()
+        get() {
+            val saved = prefs.getStringSet(KEY_SONG_LANGUAGES, setOf("Hindi")) ?: setOf("Hindi")
+            return saved.mapNotNull { item ->
+                AVAILABLE_SONG_LANGUAGES.firstOrNull { it.equals(item, ignoreCase = true) }
+            }.toSet().ifEmpty { setOf("Hindi") }
+        }
+        set(value) {
+            val sanitized = value.mapNotNull { item ->
+                AVAILABLE_SONG_LANGUAGES.firstOrNull { it.equals(item, ignoreCase = true) }
+            }.toSet().ifEmpty { setOf("Hindi") }
+            prefs.edit().putStringSet(KEY_SONG_LANGUAGES, sanitized).apply()
+        }
 
     var appLanguage: String
         get() = prefs.getString(KEY_APP_LANGUAGE, "English") ?: "English"
@@ -184,7 +199,7 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
             val savedNames = prefs.getStringSet(KEY_SELECTED_GENRES, null)
             return if (savedNames != null) {
                 savedNames.mapNotNull { name ->
-                    try { Genre.valueOf(name) } catch (e: Exception) { null }
+                    runCatching { Genre.valueOf(name) }.getOrNull()
                 }.toSet().ifEmpty { Genre.entries.toSet() }
             } else {
                 Genre.entries.toSet()
@@ -202,22 +217,16 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
     var accentPreset: AccentColorPreset
         get() {
             val name = prefs.getString(KEY_ACCENT_PRESET, AccentColorPreset.WHITE.name)
-            return try {
-                AccentColorPreset.valueOf(name ?: AccentColorPreset.WHITE.name)
-            } catch (e: Exception) {
-                AccentColorPreset.WHITE
-            }
+            return runCatching { AccentColorPreset.valueOf(name ?: AccentColorPreset.WHITE.name) }
+                .getOrDefault(AccentColorPreset.WHITE)
         }
         set(value) = prefs.edit().putString(KEY_ACCENT_PRESET, value.name).apply()
 
     var musicProvider: MusicProvider
         get() {
             val name = prefs.getString(KEY_MUSIC_PROVIDER, MusicProvider.JIOSAAVN.name)
-            return try {
-                MusicProvider.valueOf(name ?: MusicProvider.JIOSAAVN.name)
-            } catch (e: Exception) {
-                MusicProvider.JIOSAAVN
-            }
+            return runCatching { MusicProvider.valueOf(name ?: MusicProvider.JIOSAAVN.name) }
+                .getOrDefault(MusicProvider.JIOSAAVN)
         }
         set(value) = prefs.edit().putString(KEY_MUSIC_PROVIDER, value.name).apply()
 
@@ -237,16 +246,82 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
         get() = prefs.getBoolean(KEY_AUTO_UPDATE_CHECK, true)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_UPDATE_CHECK, value).apply()
 
-    var defaultSaveTarget: SaveTarget
+    var preloadMode: PreloadMode
         get() {
-            val name = prefs.getString(KEY_SAVE_TARGET, SaveTarget.LIKED.name)
-            return try {
-                SaveTarget.valueOf(name ?: SaveTarget.LIKED.name)
-            } catch (e: Exception) {
-                SaveTarget.LIKED
-            }
+            val name = prefs.getString("key_preload_mode", PreloadMode.ALWAYS.name)
+            return runCatching { PreloadMode.valueOf(name ?: PreloadMode.ALWAYS.name) }
+                .getOrDefault(PreloadMode.ALWAYS)
         }
-        set(value) = prefs.edit().putString(KEY_SAVE_TARGET, value.name).apply()
+        set(value) = prefs.edit().putString("key_preload_mode", value.name).apply()
+
+    var streamBufferPreset: StreamBufferPreset
+        get() {
+            val name = prefs.getString("key_stream_buffer_preset", StreamBufferPreset.BALANCED.name)
+            return runCatching { StreamBufferPreset.valueOf(name ?: StreamBufferPreset.BALANCED.name) }
+                .getOrDefault(StreamBufferPreset.BALANCED)
+        }
+        set(value) = prefs.edit().putString("key_stream_buffer_preset", value.name).apply()
+
+    var diskCacheLimitMb: Int
+        get() = prefs.getInt("key_disk_cache_limit_mb", 120).coerceIn(60, 250)
+        set(value) = prefs.edit().putInt("key_disk_cache_limit_mb", value.coerceIn(60, 250)).apply()
+
+    var isAutoAdvanceEnabled: Boolean
+        get() = prefs.getBoolean("key_auto_advance_enabled", false)
+        set(value) = prefs.edit().putBoolean("key_auto_advance_enabled", value).apply()
+
+    var userName: String
+        get() = prefs.getString(KEY_USER_NAME, "")?.trim().orEmpty()
+        set(value) = prefs.edit().putString(KEY_USER_NAME, value.trim().take(32)).apply()
+
+    var discordRpcEnabled: Boolean
+        get() = prefs.getBoolean(KEY_DISCORD_RPC_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_DISCORD_RPC_ENABLED, value).apply()
+
+    var discordShowPlayingSong: Boolean
+        get() = prefs.getBoolean(KEY_DISCORD_SHOW_SONG, true)
+        set(value) = prefs.edit().putBoolean(KEY_DISCORD_SHOW_SONG, value).apply()
+
+    var discordShowScrollingStatus: Boolean
+        get() = prefs.getBoolean(KEY_DISCORD_SHOW_SCROLLING, true)
+        set(value) = prefs.edit().putBoolean(KEY_DISCORD_SHOW_SCROLLING, value).apply()
+
+    var discordScrollingText: String
+        get() = prefs.getString(KEY_DISCORD_SCROLLING_TEXT, "Scrolling through tracks")?.takeIf { it.isNotBlank() } ?: "Scrolling through tracks"
+        set(value) = prefs.edit().putString(KEY_DISCORD_SCROLLING_TEXT, value.trim().take(64).ifBlank { "Scrolling through tracks" }).apply()
+
+    var discordPresenceStatus: String
+        get() = prefs.getString(KEY_DISCORD_STATUS, "online")?.takeIf { it in setOf("online", "idle", "dnd") } ?: "online"
+        set(value) {
+            val clean = if (value in setOf("online", "idle", "dnd")) value else "online"
+            prefs.edit().putString(KEY_DISCORD_STATUS, clean).apply()
+        }
+
+    var discordAccountName: String?
+        get() = prefs.getString(KEY_DISCORD_ACCOUNT_NAME, null)?.takeIf { it.isNotBlank() }
+        set(value) = prefs.edit().putString(KEY_DISCORD_ACCOUNT_NAME, value?.trim()).apply()
+
+    var discordActivityType: Int
+        get() {
+            val v = prefs.getInt(KEY_DISCORD_ACTIVITY_TYPE, 2)
+            return if (v in setOf(0, 2, 3, 5)) v else 2
+        }
+        set(value) {
+            val clean = if (value in setOf(0, 2, 3, 5)) value else 2
+            prefs.edit().putInt(KEY_DISCORD_ACTIVITY_TYPE, clean).apply()
+        }
+
+    var discordShowCover: Boolean
+        get() = prefs.getBoolean(KEY_DISCORD_SHOW_COVER, true)
+        set(value) = prefs.edit().putBoolean(KEY_DISCORD_SHOW_COVER, value).apply()
+
+    var discordApplicationId: String
+        get() = prefs.getString(KEY_DISCORD_APP_ID, "")?.filter(Char::isDigit)?.take(32).orEmpty()
+        set(value) = prefs.edit().putString(KEY_DISCORD_APP_ID, value.filter(Char::isDigit).take(32)).apply()
+
+    var isGenreTrendsExpanded: Boolean
+        get() = prefs.getBoolean(KEY_GENRE_TRENDS_EXPANDED, false)
+        set(value) = prefs.edit().putBoolean(KEY_GENRE_TRENDS_EXPANDED, value).apply()
 
     var totalSwipesCount: Int
         get() = prefs.getInt(KEY_TOTAL_SWIPES, 0)
@@ -275,15 +350,14 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
     fun addBlockedKeyword(keyword: String) {
         val trimmed = keyword.trim()
         if (trimmed.isEmpty()) return
-        val current = blockedKeywords.toMutableSet()
-        current.add(trimmed)
-        blockedKeywords = current
+        val current = blockedKeywords
+        if (current.any { it.equals(trimmed, ignoreCase = true) }) return
+        blockedKeywords = current + trimmed
     }
 
     fun removeBlockedKeyword(keyword: String) {
-        val current = blockedKeywords.toMutableSet()
-        current.remove(keyword.trim())
-        blockedKeywords = current
+        val trimmed = keyword.trim()
+        blockedKeywords = blockedKeywords.filterNot { it.equals(trimmed, ignoreCase = true) }.toSet()
     }
 
     override var blockedArtists: Set<String>
@@ -291,37 +365,30 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
         set(value) = prefs.edit().putStringSet("key_blocked_artists", value).apply()
 
     fun blockArtist(artist: String) {
-        val current = blockedArtists.toMutableSet()
-        current.add(artist.trim())
-        blockedArtists = current
+        val trimmed = artist.trim()
+        if (trimmed.isEmpty()) return
+        val current = blockedArtists
+        if (current.any { it.equals(trimmed, ignoreCase = true) }) return
+        blockedArtists = current + trimmed
     }
 
     fun unblockArtist(artist: String) {
-        val current = blockedArtists.toMutableSet()
-        current.remove(artist.trim())
-        blockedArtists = current
+        val trimmed = artist.trim()
+        blockedArtists = blockedArtists.filterNot { it.equals(trimmed, ignoreCase = true) }.toSet()
     }
 
     // Structured SQLite Storage for Swipe History
     var savedHistory: Map<String, HistoryRecord>
         get() = dbHelper.getAllHistory()
         set(value) {
-            dbHelper.clearHistory()
-            dbHelper.insertHistoryMap(value)
+            dbHelper.replaceAllHistory(value)
         }
 
     // Structured SQLite Storage for Saved Tracks
     var inAppSavedTracks: List<Track>
         get() = dbHelper.getAllSavedTracks()
         set(value) {
-            dbHelper.clearSavedTracks()
-            dbHelper.insertSavedTracks(value)
-        }
-
-    var savedTracks: List<Track>
-        get() = inAppSavedTracks
-        set(value) {
-            inAppSavedTracks = value
+            dbHelper.replaceAllSavedTracks(value)
         }
 
     fun addSavedTrack(track: Track) {
@@ -332,20 +399,16 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
         dbHelper.deleteSavedTrack(trackId)
     }
 
+    fun removeSavedTracksByIds(trackIds: Collection<String>) {
+        dbHelper.deleteSavedTracksByIds(trackIds)
+    }
+
     fun recordHistory(record: HistoryRecord) {
         dbHelper.insertOrUpdateHistory(record)
     }
 
     fun deleteHistoryRecord(trackId: String) {
         dbHelper.deleteHistoryRecord(trackId)
-    }
-
-    fun saveCachedDeck(mood: Mood, tracks: List<Track>) {
-        dbHelper.saveCachedDeck(mood.name, tracks)
-    }
-
-    fun getCachedDeck(mood: Mood): List<Track> {
-        return dbHelper.getCachedDeck(mood.name)
     }
 
     fun saveCachedDeck(cacheKey: String, tracks: List<Track>) {
@@ -367,32 +430,36 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
     var hapticIntensity: HapticIntensity
         get() {
             val name = prefs.getString("key_haptic_intensity", HapticIntensity.LITE.name)
-            return try {
-                HapticIntensity.valueOf(name ?: HapticIntensity.LITE.name)
-            } catch (e: Exception) {
-                HapticIntensity.LITE
-            }
+            return runCatching { HapticIntensity.valueOf(name ?: HapticIntensity.LITE.name) }
+                .getOrDefault(HapticIntensity.LITE)
         }
         set(value) = prefs.edit().putString("key_haptic_intensity", value.name).apply()
 
     fun clearAllData() {
-        dbHelper.clearHistory()
-        dbHelper.clearSavedTracks()
-        dbHelper.clearCachedDeck()
+        dbHelper.clearAllUserTables()
         prefs.edit().clear().apply()
     }
 
     fun resetHistoryData() {
         dbHelper.clearHistory()
+        prefs.edit()
+            .remove(KEY_LANGUAGE_AFFINITIES)
+            .remove(KEY_STYLE_AFFINITIES)
+            .apply()
     }
 
-    fun resetLikedData() {
-        dbHelper.clearHistoryByAction(SwipeDirection.LIKE)
-        dbHelper.clearSavedTracks()
+    /**
+     * Clears LIKE history and saved tracks linked to LIKE actions, leaving bookmarks and imports intact.
+     */
+    fun resetLikedData(likedTrackIds: Collection<String> = emptyList()) {
+        dbHelper.clearSavedTracksAndHistoryForAction(SwipeDirection.LIKE, likedTrackIds)
     }
 
-    fun resetBookmarksData() {
-        dbHelper.clearHistoryByAction(SwipeDirection.BOOKMARK_INAPP)
+    /**
+     * Clears BOOKMARK_INAPP history and saved tracks linked to bookmarks or imports, leaving LIKE tracks intact.
+     */
+    fun resetBookmarksData(bookmarkOrImportedIds: Collection<String> = emptyList()) {
+        dbHelper.clearSavedTracksAndHistoryForAction(SwipeDirection.BOOKMARK_INAPP, bookmarkOrImportedIds)
     }
 
     fun resetDislikedData() {
@@ -412,7 +479,7 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
                 val keys = obj.keys()
                 while (keys.hasNext()) {
                     val genreName = keys.next()
-                    val genre = try { Genre.valueOf(genreName) } catch (e: Exception) { null }
+                    val genre = runCatching { Genre.valueOf(genreName) }.getOrNull()
                     if (genre != null) {
                         result[genre] = obj.getInt(genreName)
                     }
@@ -477,16 +544,16 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
             }
         }
 
-    var savedLanguageAffinities: Map<String, Double>
+    override var savedLanguageAffinities: Map<String, Int>
         get() {
             val jsonString = prefs.getString(KEY_LANGUAGE_AFFINITIES, null) ?: return emptyMap()
-            val result = mutableMapOf<String, Double>()
+            val result = mutableMapOf<String, Int>()
             try {
                 val obj = JSONObject(jsonString)
                 val keys = obj.keys()
                 while (keys.hasNext()) {
                     val lang = keys.next()
-                    result[lang] = obj.optDouble(lang, 0.0)
+                    result[lang] = obj.optInt(lang, 50).coerceIn(10, 95)
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -497,9 +564,40 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
             try {
                 val obj = JSONObject()
                 value.forEach { (lang, score) ->
-                    obj.put(lang, score)
+                    obj.put(lang, score.coerceIn(10, 95))
                 }
                 prefs.edit().putString(KEY_LANGUAGE_AFFINITIES, obj.toString()).apply()
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+
+    override var savedStyleAffinities: Map<TrackStyle, Int>
+        get() {
+            val jsonString = prefs.getString(KEY_STYLE_AFFINITIES, null) ?: return emptyMap()
+            val result = mutableMapOf<TrackStyle, Int>()
+            try {
+                val obj = JSONObject(jsonString)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val styleName = keys.next()
+                    val style = runCatching { TrackStyle.valueOf(styleName) }.getOrNull()
+                    if (style != null) {
+                        result[style] = obj.optInt(styleName, 50).coerceIn(10, 95)
+                    }
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+            return result
+        }
+        set(value) {
+            try {
+                val obj = JSONObject()
+                value.forEach { (style, score) ->
+                    obj.put(style.name, score.coerceIn(10, 95))
+                }
+                prefs.edit().putString(KEY_STYLE_AFFINITIES, obj.toString()).apply()
             } catch (e: Exception) {
                 e.printStackTrace()
             }

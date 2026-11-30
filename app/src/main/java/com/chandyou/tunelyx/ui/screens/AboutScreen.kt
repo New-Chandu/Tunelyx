@@ -27,16 +27,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -54,13 +51,16 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.chandyou.tunelyx.BuildConfig
 import com.chandyou.tunelyx.R
+import com.chandyou.tunelyx.data.UpdateChecker
+import com.chandyou.tunelyx.ui.components.appleOverscroll
+import com.chandyou.tunelyx.ui.theme.TunelyxIcons
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
 import com.chandyou.tunelyx.viewmodel.DiscoverViewModel
 import com.chandyou.tunelyx.viewmodel.UpdateCheckState
 
 private const val GITHUB_REPO_URL = "https://github.com/new-chandu/tunelyx"
-private const val GITHUB_RELEASES_URL = "https://github.com/new-chandu/tunelyx/releases/latest"
 
 @Composable
 fun AboutScreen(
@@ -68,10 +68,39 @@ fun AboutScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val colors = TunelyxTheme.colors
     val context = LocalContext.current
     val updateState by viewModel.updateCheckState.collectAsState()
     val isAutoUpdateEnabled by viewModel.isAutoUpdateCheckEnabled.collectAsState()
+
+    AboutScreenContent(
+        currentVersion = BuildConfig.VERSION_NAME,
+        updateState = updateState,
+        isAutoUpdateEnabled = isAutoUpdateEnabled,
+        onToggleAutoUpdate = { viewModel.setAutoUpdateCheckEnabled(it) },
+        onCheckForUpdates = { viewModel.checkForUpdates() },
+        onOpenUrl = { url ->
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }
+        },
+        onBack = onBack,
+        modifier = modifier
+    )
+}
+
+@Composable
+fun AboutScreenContent(
+    currentVersion: String,
+    updateState: UpdateCheckState,
+    isAutoUpdateEnabled: Boolean,
+    onToggleAutoUpdate: (Boolean) -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = TunelyxTheme.colors
+    val dividerColor = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.08f else 0.10f)
 
     Column(
         modifier = modifier
@@ -79,274 +108,310 @@ fun AboutScreen(
             .background(colors.bgBase)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
     ) {
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Header
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(top = 12.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
                 onClick = onBack,
-                modifier = Modifier.size(40.dp)
+                modifier = Modifier.size(36.dp)
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    imageVector = TunelyxIcons.ArrowBack,
                     contentDescription = "Back",
-                    tint = colors.textPrimary
+                    tint = colors.textPrimary,
+                    modifier = Modifier.size(20.dp)
                 )
             }
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = "About",
+                style = MaterialTheme.typography.headlineMedium,
                 fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                color = colors.textPrimary,
-                letterSpacing = (-0.5).sp
+                color = colors.textPrimary
             )
         }
 
-        Spacer(modifier = Modifier.height(28.dp))
-
-        // App Branding Card
         Column(
             modifier = Modifier
+                .weight(1f)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(colors.cardBg)
-                .border(1.dp, colors.borderSubtle, RoundedCornerShape(18.dp))
-                .padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .appleOverscroll()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+        ) {
+            Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(68.dp)
+                    .size(56.dp)
                     .clip(CircleShape)
                     .background(Color.White)
-                    .border(2.dp, Color.White, CircleShape),
+                    .border(1.dp, colors.borderSubtle, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    painter = painterResource(id = R.drawable.ic_tunelyx_logo),
+                    painter = painterResource(id = R.drawable.ic_launcher_foreground),
                     contentDescription = "Tunelyx Logo",
                     tint = Color(0xFF0F172A),
                     modifier = Modifier.size(40.dp)
                 )
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Column {
+                Text(
+                    text = "Tunelyx",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "v$currentVersion",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary
+                )
+            }
+        }
 
+        Spacer(modifier = Modifier.height(14.dp))
+        HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Text(
+            text = "UPDATES",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = colors.textSecondary,
+            letterSpacing = 0.8.sp
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onToggleAutoUpdate(!isAutoUpdateEnabled) }
+                .padding(vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(
-                text = "Tunelyx",
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
+                text = "Automatic Updates Check",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
                 color = colors.textPrimary
             )
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            Text(
-                text = "v1.0.0",
-                fontSize = 13.sp,
-                color = colors.textSecondary
+            Switch(
+                checked = isAutoUpdateEnabled,
+                onCheckedChange = onToggleAutoUpdate,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = colors.onAccent,
+                    checkedTrackColor = colors.accentGreen,
+                    checkedBorderColor = colors.accentGreen,
+                    uncheckedThumbColor = colors.textSecondary,
+                    uncheckedTrackColor = colors.bgBase,
+                    uncheckedBorderColor = colors.borderFocus
+                )
             )
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        // Updates Management Card
-        Column(
+        val checkInteraction = remember { MutableInteractionSource() }
+        val isCheckPressed by checkInteraction.collectIsPressedAsState()
+        val checkScale by animateFloatAsState(
+            targetValue = if (isCheckPressed) 0.96f else 1f,
+            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+            label = "checkScale"
+        )
+
+        Button(
+            onClick = onCheckForUpdates,
+            enabled = updateState !is UpdateCheckState.Checking,
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = colors.accentGreen,
+                contentColor = colors.onAccent
+            ),
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(colors.cardBg)
-                .border(1.dp, colors.borderSubtle, RoundedCornerShape(16.dp))
-                .padding(16.dp)
+                .scale(checkScale)
+                .height(42.dp),
+            interactionSource = checkInteraction
         ) {
-            Text(
-                text = "UPDATES",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = colors.textSecondary,
-                letterSpacing = 0.8.sp
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Automatic Updates Check Row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { viewModel.setAutoUpdateCheckEnabled(!isAutoUpdateEnabled) }
-                    .padding(vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            if (updateState is UpdateCheckState.Checking) {
+                CircularProgressIndicator(
+                    color = colors.onAccent,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Automatic Updates Check",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.textPrimary
+                    text = "Checking...",
+                    style = MaterialTheme.typography.labelLarge
                 )
-                Switch(
-                    checked = isAutoUpdateEnabled,
-                    onCheckedChange = { viewModel.setAutoUpdateCheckEnabled(it) },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = colors.onAccent,
-                        checkedTrackColor = colors.accentGreen,
-                        checkedBorderColor = colors.accentGreen,
-                        uncheckedThumbColor = colors.textSecondary,
-                        uncheckedTrackColor = colors.bgBase,
-                        uncheckedBorderColor = colors.borderFocus
-                    )
+            } else {
+                Icon(
+                    imageVector = TunelyxIcons.Refresh,
+                    contentDescription = "Check for Updates",
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Check for Updates",
+                    style = MaterialTheme.typography.labelLarge
                 )
             }
+        }
 
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Check For Updates Button
-            val checkInteraction = remember { MutableInteractionSource() }
-            val isCheckPressed by checkInteraction.collectIsPressedAsState()
-            val checkScale by animateFloatAsState(
-                targetValue = if (isCheckPressed) 0.96f else 1f,
-                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-                label = "checkScale"
-            )
-
-            Button(
-                onClick = { viewModel.checkForUpdates() },
-                enabled = updateState != UpdateCheckState.CHECKING,
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.accentGreen,
-                    contentColor = colors.onAccent
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .scale(checkScale)
-                    .height(44.dp),
-                interactionSource = checkInteraction
-            ) {
-                if (updateState == UpdateCheckState.CHECKING) {
-                    CircularProgressIndicator(
-                        color = colors.onAccent,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Checking...",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Check for Updates",
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Check for Updates",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-
-            // Status message
-            if (updateState == UpdateCheckState.UP_TO_DATE) {
+        when (updateState) {
+            is UpdateCheckState.UpToDate -> {
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
+                        imageVector = TunelyxIcons.CheckCircle,
                         contentDescription = null,
                         tint = colors.accentGreen,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Tunelyx is up to date (v1.0.0)",
-                        fontSize = 13.sp,
+                        text = "Tunelyx is up to date (v${updateState.currentVersion})",
+                        style = MaterialTheme.typography.bodyMedium,
                         color = colors.accentGreen,
                         fontWeight = FontWeight.Medium
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // GitHub Repository Link
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(colors.bgSurfaceElevated)
-                    .border(1.dp, colors.borderSubtle, RoundedCornerShape(10.dp))
-                    .clickable {
-                        try {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(GITHUB_REPO_URL))
-                            context.startActivity(intent)
-                        } catch (_: Exception) {}
+            is UpdateCheckState.Available -> {
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.accentGreenGlow)
+                        .border(1.dp, colors.accentGreen, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "Update available: v${updateState.latestVersion}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = updateState.releaseName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary
+                        )
                     }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "GitHub Repository",
-                    fontSize = 13.sp,
-                    color = colors.textPrimary,
-                    fontWeight = FontWeight.Medium
-                )
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                    contentDescription = "Open GitHub Repo",
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Releases & Updates Link
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(colors.bgSurfaceElevated)
-                    .border(1.dp, colors.borderSubtle, RoundedCornerShape(10.dp))
-                    .clickable {
-                        try {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(GITHUB_RELEASES_URL))
-                            context.startActivity(intent)
-                        } catch (_: Exception) {}
+                    Button(
+                        onClick = { onOpenUrl(updateState.releaseUrl) },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.accentGreen,
+                            contentColor = colors.onAccent
+                        ),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Text("Open Release", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Releases & Updates",
-                    fontSize = 13.sp,
-                    color = colors.textPrimary,
-                    fontWeight = FontWeight.Medium
-                )
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                    contentDescription = "Open Releases",
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(16.dp)
-                )
+                }
             }
+            is UpdateCheckState.Error -> {
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.dislikeRed.copy(alpha = 0.12f))
+                        .border(1.dp, colors.dislikeRed.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = TunelyxIcons.Warning,
+                        contentDescription = null,
+                        tint = colors.dislikeRed,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = updateState.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.dislikeRed
+                    )
+                }
+            }
+            UpdateCheckState.Idle, UpdateCheckState.Checking -> Unit
         }
 
-        Spacer(modifier = Modifier.height(32.dp))
+        Spacer(modifier = Modifier.height(18.dp))
+        HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpenUrl(GITHUB_REPO_URL) }
+                .padding(vertical = 15.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "GitHub Repository",
+                style = MaterialTheme.typography.bodyLarge,
+                color = colors.textPrimary,
+                fontWeight = FontWeight.Medium
+            )
+            Icon(
+                imageVector = TunelyxIcons.OpenInNew,
+                contentDescription = "Open GitHub Repo",
+                tint = colors.textSecondary,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+
+        HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpenUrl(UpdateChecker.RELEASES_PAGE_URL) }
+                .padding(vertical = 15.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Releases & Updates",
+                style = MaterialTheme.typography.bodyLarge,
+                color = colors.textPrimary,
+                fontWeight = FontWeight.Medium
+            )
+            Icon(
+                imageVector = TunelyxIcons.OpenInNew,
+                contentDescription = "Open Releases",
+                tint = colors.textSecondary,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+
+        HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+        Spacer(modifier = Modifier.height(28.dp))
+        }
     }
 }

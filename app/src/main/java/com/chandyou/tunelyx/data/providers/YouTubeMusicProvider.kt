@@ -3,8 +3,10 @@
 import com.chandyou.tunelyx.model.Genre
 import com.chandyou.tunelyx.model.MusicProvider
 import com.chandyou.tunelyx.model.Track
+import com.chandyou.tunelyx.model.TrackStyle
 import com.chandyou.tunelyx.model.cleanTrackTitle
 import com.chandyou.tunelyx.model.splitArtistNames
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -13,79 +15,57 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 data class YtmStreamResolution(
     val streamUrl: String? = null,
+    val userAgent: String? = null,
     val errorMessage: String? = null
 )
 
-/**
- * Dedicated YouTube Music provider handler backed by InnerTube search + on-demand cipher-free audio extraction.
- *
- * Real response payload reference schema (queried from https://music.youtube.com/youtubei/v1/search):
- * ```json
- * {
- *   "musicResponsiveListItemRenderer": {
- *     "trackingParams": "CMYDEOq_BRgAIhMIxKvJmeuJmAMVIBqDAx0QKCbP",
- *     "thumbnail": {
- *       "musicThumbnailRenderer": {
- *         "thumbnail": {
- *           "thumbnails": [
- *             { "url": "https://yt3.googleusercontent.com/...=w120-h120-l90-rj", "width": 120, "height": 120 }
- *           ]
- *         }
- *       }
- *     },
- *     "overlay": {
- *       "musicItemThumbnailOverlayRenderer": {
- *         "content": {
- *           "musicPlayButtonRenderer": {
- *             "playNavigationEndpoint": {
- *               "watchEndpoint": { "videoId": "i1o1p_DD6TU" }
- *             }
- *           }
- *         }
- *       }
- *     },
- *     "flexColumns": [
- *       {
- *         "musicResponsiveListItemFlexColumnRenderer": {
- *           "text": { "runs": [ { "text": "Gehra Hua (From \"Dhurandhar\")" } ] }
- *         }
- *       },
- *       {
- *         "musicResponsiveListItemFlexColumnRenderer": {
- *           "text": { "runs": [ { "text": "Shashwat Sachdev" }, { "text": " • " }, { "text": "3:24" } ] }
- *         }
- *       }
- *     ]
- *   }
- * }
- * ```
- */
 object YouTubeMusicProvider : MusicProviderClient {
 
     override val provider: MusicProvider = MusicProvider.YOUTUBE_MUSIC
 
-    const val YTM_STREAM_USER_AGENT = "com.google.android.apps.youtube.vr.oculus/1.65.10"
+    const val YTM_STREAM_USER_AGENT =
+        "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
 
     private const val YTM_SCHEME_PREFIX = "ytm://"
     private const val SEARCH_ENDPOINT = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
     private const val PLAYER_ENDPOINT = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
     private const val SONGS_FILTER_PARAMS = "EgWKAQIIAWo="
     private const val STREAM_TTL_MS = 3 * 60 * 60_000L
+    private const val MAX_STREAM_CACHE = 80
+    private const val PREVIEW_IDEAL_BITRATE_BPS = 128_000
+    private const val PREVIEW_MAX_PREFERRED_BITRATE_BPS = 160_000
+
+    @Volatile
+    private var preferredPlayerProfileIdx = 0
 
     private val mutex = Mutex()
+    private val inFlightStreamResolutions = ConcurrentHashMap<String, CompletableDeferred<YtmStreamResolution>>()
     private val rateGuard = ProviderRateGuard(
-        minIntervalMs = 350L,
-        maxRequestsPerWindow = 30,
+        minIntervalMs = 200L,
+        maxRequestsPerWindow = 40,
         windowMs = 60_000L,
         cacheTtlMs = 5 * 60_000L,
         defaultCooldownMs = 45_000L
     )
 
-    private data class CachedStream(val url: String, val cachedAtMs: Long)
-    private val streamCache = LinkedHashMap<String, CachedStream>()
+    internal fun remainingCooldownSeconds(): Long = rateGuard.remainingCooldownSeconds()
+
+    private data class CachedStream(val url: String, val userAgent: String, val cachedAtMs: Long)
+
+    // Access-ordered LRU cache so frequently revisited tracks aren't evicted prematurely
+    private val streamCache = object : LinkedHashMap<String, CachedStream>(MAX_STREAM_CACHE, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedStream>?): Boolean {
+            return size > MAX_STREAM_CACHE
+        }
+    }
+    private val urlUserAgentMap = ConcurrentHashMap<String, String>()
+
+    fun userAgentForStreamUrl(url: String): String =
+        urlUserAgentMap[url] ?: YTM_STREAM_USER_AGENT
 
     fun isYtmPreviewUri(previewUrl: String?): Boolean =
         !previewUrl.isNullOrBlank() && previewUrl.startsWith(YTM_SCHEME_PREFIX)
@@ -101,106 +81,219 @@ object YouTubeMusicProvider : MusicProviderClient {
         limit: Int,
         isColdStart: Boolean,
         artistSeed: String?,
-        page: Int
+        page: Int,
+        exclusionFilter: DiscoveryExclusionFilter,
+        preferredArtists: List<String>,
+        languageAffinities: Map<String, Int>,
+        styleAffinities: Map<TrackStyle, Int>
     ): ProviderFetchResult {
         val targetLanguages = if (languages.isNotEmpty()) languages else setOf("Hindi")
-        val cacheKey = "ytm::g=${genre?.name}::l=${targetLanguages.sorted().joinToString(",")}::a=$artistSeed::p=$page::n=$limit"
-        rateGuard.getCached(cacheKey)?.let { cached ->
-            return ProviderFetchResult(tracks = cached)
+        val queryLangs = ProviderNormalizer.selectLanguageBatch(
+            targetLanguages = targetLanguages,
+            page = page,
+            maxBatchSize = 2,
+            languageAffinities = languageAffinities
+        )
+        val queryPairs = queryLangs.map { lang ->
+            lang to ProviderNormalizer.getDiverseQueryTerm(
+                genre = genre,
+                lang = lang,
+                artistSeed = artistSeed,
+                page = page,
+                exclusionFilter = exclusionFilter,
+                isColdStart = isColdStart,
+                preferredArtists = preferredArtists,
+                styleAffinities = styleAffinities
+            )
         }
+        val querySig = queryPairs.joinToString("|") { "${it.first}:${it.second.lowercase()}" }
+        val cacheKey = "ytm::g=${genre?.name}::q=$querySig::p=$page::n=$limit"
 
-        val cooldownSec = rateGuard.remainingCooldownSeconds()
-        if (cooldownSec > 0L) {
-            return ProviderFetchResult(
-                tracks = emptyList(),
-                errorMessage = "YT Music cooldown (${cooldownSec}s). Waiting to retry..."
+        val rawRes = rateGuard.coalesceFetch(cacheKey) {
+            rateGuard.getCached(cacheKey)?.let { cached ->
+                return@coalesceFetch ProviderFetchResult(
+                    tracks = cached,
+                    queryTermUsed = queryPairs.firstOrNull()?.second
+                )
+            }
+
+            val cooldownSec = rateGuard.remainingCooldownSeconds()
+            if (cooldownSec > 0L) {
+                return@coalesceFetch ProviderFetchResult(
+                    tracks = emptyList(),
+                    errorMessage = "YT Music rate limit reached (${cooldownSec}s)."
+                )
+            }
+
+            val results = mutableListOf<Track>()
+            var lastError: String? = null
+            var lastWarning: String? = null
+
+            try {
+                val responses = coroutineScope {
+                    queryPairs.map { (lang, queryTerm) ->
+                        async(Dispatchers.IO) {
+                            val gl = if (lang.equals("English", ignoreCase = true)) "US" else "IN"
+                            lang to executeSearch(queryTerm, gl)
+                        }
+                    }.awaitAll()
+                }
+
+                for ((lang, httpRes) in responses) {
+                    if (httpRes.warningMessage != null) lastWarning = httpRes.warningMessage
+                    if (httpRes.errorMessage != null) lastError = httpRes.errorMessage
+                    val json = httpRes.json ?: continue
+
+                    results.addAll(
+                        parseSearchResponse(
+                            root = json,
+                            requestedGenre = genre,
+                            targetLanguages = targetLanguages,
+                            fallbackCountry = if (lang.equals("English", ignoreCase = true)) "US" else "IN",
+                            applyLanguageFilter = true
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                lastError = "Internal catalog error (YT Music): ${e.localizedMessage ?: "unknown failure"}"
+            }
+
+            val uniqueTracks = results.distinctBy { it.id }
+            if (uniqueTracks.isNotEmpty()) {
+                rateGuard.putCached(cacheKey, uniqueTracks)
+            }
+            ProviderFetchResult(
+                tracks = uniqueTracks,
+                errorMessage = if (uniqueTracks.isEmpty()) lastError else null,
+                warningMessage = lastWarning,
+                queryTermUsed = queryPairs.firstOrNull()?.second
             )
         }
 
-        val results = mutableListOf<Track>()
-        var lastError: String? = null
-        var lastWarning: String? = null
-
-        try {
-            val queryLangs = targetLanguages.take(2)
-            val responses = coroutineScope {
-                queryLangs.map { lang ->
-                    async(Dispatchers.IO) {
-                        val gl = if (lang.equals("English", ignoreCase = true)) "US" else "IN"
-                        val queryTerm = ProviderNormalizer.getDiverseQueryTerm(genre, lang, artistSeed, page)
-                        val body = JSONObject().apply {
-                            put("context", JSONObject().apply {
-                                put("client", JSONObject().apply {
-                                    put("clientName", "WEB_REMIX")
-                                    put("clientVersion", "1.20260201.01.00")
-                                    put("hl", "en")
-                                    put("gl", gl)
-                                })
-                            })
-                            put("query", queryTerm)
-                            put("params", SONGS_FILTER_PARAMS)
-                        }.toString()
-
-                        val headers = mapOf(
-                            "Origin" to "https://music.youtube.com",
-                            "Referer" to "https://music.youtube.com/",
-                            "X-Youtube-Client-Name" to "67",
-                            "X-Youtube-Client-Version" to "1.20260201.01.00"
-                        )
-
-                        val slotError = rateGuard.acquireSlotOrError(mutex, "YT Music")
-                        val httpRes = if (slotError != null) {
-                            HttpJsonResult(errorMessage = slotError)
-                        } else {
-                            ProviderHttpClient.postJson(
-                                urlString = SEARCH_ENDPOINT,
-                                jsonBody = body,
-                                rateGuard = rateGuard,
-                                providerName = "YT Music",
-                                headers = headers
-                            )
-                        }
-                        lang to httpRes
-                    }
-                }.awaitAll()
-            }
-
-            for ((lang, httpRes) in responses) {
-                if (httpRes.warningMessage != null) lastWarning = httpRes.warningMessage
-                if (httpRes.errorMessage != null) lastError = httpRes.errorMessage
-                val json = httpRes.json ?: continue
-
-                val parsed = parseSearchResponse(
-                    root = json,
-                    requestedGenre = genre,
-                    targetLanguages = targetLanguages,
-                    fallbackCountry = if (lang.equals("English", ignoreCase = true)) "US" else "IN"
-                )
-                results.addAll(parsed)
-            }
-        } catch (e: Exception) {
-            lastError = "Internal catalog error (YT Music): ${e.localizedMessage ?: "unknown failure"}"
-        }
-
-        val finalTracks = results.distinctBy { it.id }.take(limit)
-        if (finalTracks.isNotEmpty()) {
-            rateGuard.putCached(cacheKey, finalTracks)
-        }
-        return ProviderFetchResult(
+        val allFiltered = ProviderNormalizer.filterTracksByExclusion(rawRes.tracks, exclusionFilter)
+        val finalTracks = allFiltered.take(limit)
+        val filteredRatio = if (rawRes.tracks.isNotEmpty()) {
+            (rawRes.tracks.size - allFiltered.size).toFloat() / rawRes.tracks.size.toFloat()
+        } else 0f
+        return rawRes.copy(
             tracks = finalTracks,
-            errorMessage = if (finalTracks.isEmpty()) lastError else null,
-            warningMessage = lastWarning
+            errorMessage = if (finalTracks.isEmpty()) rawRes.errorMessage else null,
+            filteredRatio = filteredRatio
         )
     }
 
-    /**
-     * Resolves a direct cipher-free audio stream URL for a YouTube Music [videoId] on Dispatchers.IO,
-     * caching URLs briefly so swipe playback and pre-warming stay responsive.
-     * If InnerTube streaming is restricted or bot-gated, seamlessly resolves preview audio via cross-provider search.
-     */
-    suspend fun resolveAudioStreamUrl(videoId: String, track: Track? = null): YtmStreamResolution = withContext(Dispatchers.IO) {
+    override suspend fun searchTracks(
+        query: String,
+        languages: Set<String>,
+        limit: Int
+    ): ProviderFetchResult {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return ProviderFetchResult(emptyList())
+        val effectiveLimit = limit.coerceIn(5, 25)
+        val cacheKey = "ytm_search::${trimmed.lowercase()}::n=$effectiveLimit"
+
+        return rateGuard.coalesceFetch(cacheKey) {
+            rateGuard.getCached(cacheKey)?.let { cached ->
+                return@coalesceFetch ProviderFetchResult(tracks = cached)
+            }
+
+            val cooldownSec = rateGuard.remainingCooldownSeconds()
+            if (cooldownSec > 0L) {
+                return@coalesceFetch ProviderFetchResult(
+                    tracks = emptyList(),
+                    errorMessage = "YT Music cooldown (${cooldownSec}s)."
+                )
+            }
+
+            try {
+                val gl = if (languages.size == 1 && languages.any { it.equals("English", ignoreCase = true) }) "US" else "IN"
+                val httpRes = executeSearch(trimmed, gl)
+                val parsed = httpRes.json?.let { json ->
+                    parseSearchResponse(
+                        root = json,
+                        requestedGenre = null,
+                        targetLanguages = emptySet(),
+                        fallbackCountry = gl,
+                        applyLanguageFilter = false
+                    ).distinctBy { it.id }.take(effectiveLimit)
+                } ?: emptyList()
+
+                if (parsed.isNotEmpty()) {
+                    rateGuard.putCached(cacheKey, parsed)
+                }
+                ProviderFetchResult(
+                    tracks = parsed,
+                    errorMessage = if (parsed.isEmpty()) httpRes.errorMessage else null,
+                    warningMessage = httpRes.warningMessage
+                )
+            } catch (e: Exception) {
+                ProviderFetchResult(
+                    tracks = emptyList(),
+                    errorMessage = "Internal catalog error (YT Music): ${e.localizedMessage ?: "unknown failure"}"
+                )
+            }
+        }
+    }
+
+    private suspend fun executeSearch(queryTerm: String, gl: String): HttpJsonResult {
+        val body = JSONObject().apply {
+            put("context", JSONObject().apply {
+                put("client", JSONObject().apply {
+                    put("clientName", "WEB_REMIX")
+                    put("clientVersion", "1.20260201.01.00")
+                    put("hl", "en")
+                    put("gl", gl)
+                })
+            })
+            put("query", queryTerm)
+            put("params", SONGS_FILTER_PARAMS)
+        }.toString()
+
+        val headers = mapOf(
+            "Origin" to "https://music.youtube.com",
+            "Referer" to "https://music.youtube.com/",
+            "X-Youtube-Client-Name" to "67",
+            "X-Youtube-Client-Version" to "1.20260201.01.00"
+        )
+
+        val slotError = rateGuard.acquireSlotOrError(mutex, "YT Music")
+        return if (slotError != null) {
+            HttpJsonResult(errorMessage = slotError)
+        } else {
+            ProviderHttpClient.postJson(
+                urlString = SEARCH_ENDPOINT,
+                jsonBody = body,
+                rateGuard = rateGuard,
+                providerName = "YT Music",
+                headers = headers
+            )
+        }
+    }
+
+    suspend fun resolveAudioStreamUrl(videoId: String, track: Track? = null): YtmStreamResolution {
         getCachedStreamUrl(videoId)?.let { cached ->
-            return@withContext YtmStreamResolution(streamUrl = cached)
+            return YtmStreamResolution(streamUrl = cached, userAgent = userAgentForStreamUrl(cached))
+        }
+        val newDeferred = CompletableDeferred<YtmStreamResolution>()
+        val existing = inFlightStreamResolutions.putIfAbsent(videoId, newDeferred)
+        if (existing != null) {
+            return existing.await()
+        }
+        return try {
+            val resolved = resolveAudioStreamUrlInternal(videoId, track)
+            newDeferred.complete(resolved)
+            resolved
+        } catch (t: Throwable) {
+            newDeferred.completeExceptionally(t)
+            throw t
+        } finally {
+            inFlightStreamResolutions.remove(videoId, newDeferred)
+        }
+    }
+
+    private suspend fun resolveAudioStreamUrlInternal(videoId: String, track: Track? = null): YtmStreamResolution = withContext(Dispatchers.IO) {
+        getCachedStreamUrl(videoId)?.let { cached ->
+            return@withContext YtmStreamResolution(streamUrl = cached, userAgent = userAgentForStreamUrl(cached))
         }
 
         val clientProfiles = listOf(
@@ -217,18 +310,28 @@ object YouTubeMusicProvider : MusicProviderClient {
                 clientIdHeader = "5",
                 userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
                 extraFields = mapOf("deviceMake" to "Apple", "deviceModel" to "iPhone16,2", "osName" to "iPhone", "osVersion" to "18.3.2.22D82")
-            ),
-            PlayerClientProfile(
-                name = "ANDROID_MUSIC",
-                version = "6.20.51",
-                clientIdHeader = "21",
-                userAgent = "com.google.android.apps.youtube.music/6.20.51 (Linux; U; Android 14) gzip",
-                extraFields = mapOf("androidSdkVersion" to 34, "osName" to "Android", "osVersion" to "14")
             )
         )
 
+        val orderedProfiles = if (preferredPlayerProfileIdx in clientProfiles.indices) {
+            listOf(clientProfiles[preferredPlayerProfileIdx]) +
+                clientProfiles.filterIndexed { idx, _ -> idx != preferredPlayerProfileIdx }
+        } else {
+            clientProfiles
+        }
+
         var lastErr: String? = null
-        for (profile in clientProfiles) {
+        for (profile in orderedProfiles) {
+            if (rateGuard.remainingCooldownSeconds() > 0L) {
+                lastErr = "YT Music rate limit reached (${rateGuard.remainingCooldownSeconds()}s)."
+                break
+            }
+            val slotError = rateGuard.acquireSlotOrError(mutex, "YT Music")
+            if (slotError != null) {
+                lastErr = slotError
+                break
+            }
+
             val payload = JSONObject().apply {
                 put("videoId", videoId)
                 put("contentCheckOk", true)
@@ -259,13 +362,21 @@ object YouTubeMusicProvider : MusicProviderClient {
             )
             if (res.errorMessage != null) {
                 lastErr = res.errorMessage
+                if (rateGuard.remainingCooldownSeconds() > 0L ||
+                    lastErr.contains("No internet", ignoreCase = true) ||
+                    lastErr.contains("timed out", ignoreCase = true)
+                ) {
+                    break
+                }
                 continue
             }
             val json = res.json ?: continue
             val directUrl = extractBestAudioUrl(json)
             if (!directUrl.isNullOrBlank()) {
-                putCachedStreamUrl(videoId, directUrl)
-                return@withContext YtmStreamResolution(streamUrl = directUrl)
+                val originalIdx = clientProfiles.indexOf(profile)
+                if (originalIdx >= 0) preferredPlayerProfileIdx = originalIdx
+                putCachedStreamUrl(videoId, directUrl, profile.userAgent)
+                return@withContext YtmStreamResolution(streamUrl = directUrl, userAgent = profile.userAgent)
             }
             val reason = json.optJSONObject("playabilityStatus")?.optString("reason").orEmpty()
             if (reason.isNotBlank()) {
@@ -273,7 +384,6 @@ object YouTubeMusicProvider : MusicProviderClient {
             }
         }
 
-        // Cross-provider preview fallback: resolves official 30s preview stream if InnerTube is blocked or requires PO-token
         if (track != null) {
             val fallbackUrl = resolveCrossProviderPreview(track.title, track.artist, track.language)
             if (!fallbackUrl.isNullOrBlank()) {
@@ -285,62 +395,39 @@ object YouTubeMusicProvider : MusicProviderClient {
         YtmStreamResolution(errorMessage = lastErr ?: "YT Music audio stream unavailable for this track right now.")
     }
 
-    /**
-     * Resolves an authentic 30-second preview stream across iTunes and JioSaavn for tracks
-     * where YouTube direct stream is gated by bot detection or unavailable.
-     */
     suspend fun resolveCrossProviderPreview(title: String, artist: String, language: String? = null): String? = withContext(Dispatchers.IO) {
         val cleanTitle = cleanTrackTitle(title)
         val cleanArtist = artist.split(",").firstOrNull()?.trim() ?: artist
         val cacheKey = "preview_cross::${cleanTitle.lowercase()}::${cleanArtist.lowercase()}"
         getCachedStreamUrl(cacheKey)?.let { return@withContext it }
 
-        // 1. Apple iTunes preview (~150ms latency, zero authentication, official 30s m4a/aac previews)
-        try {
-            val country = if (language.equals("English", ignoreCase = true)) "US" else "IN"
-            val query = java.net.URLEncoder.encode("$cleanTitle $cleanArtist", "UTF-8")
-            val endpoint = "https://itunes.apple.com/search?term=$query&country=$country&media=music&entity=song&limit=3"
-            val res = ProviderHttpClient.getJson(endpoint, rateGuard = null, providerName = "Apple iTunes")
-            val results = res.json?.optJSONArray("results")
-            if (results != null) {
-                for (i in 0 until results.length()) {
-                    val item = results.optJSONObject(i) ?: continue
-                    val previewUrl = item.optString("previewUrl")
-                    if (previewUrl.startsWith("http")) {
-                        val normalized = ProviderNormalizer.normalizeHttpsUrl(previewUrl)
-                        if (normalized != null) {
-                            putCachedStreamUrl(cacheKey, normalized)
-                            return@withContext normalized
-                        }
-                    }
-                }
-            }
-        } catch (_: Exception) {}
+        val query = "$cleanTitle $cleanArtist".trim()
+        if (query.isEmpty()) return@withContext null
+        val langHint = if (!language.isNullOrBlank()) setOf(language) else emptySet()
 
-        // 2. JioSaavn preview search (high coverage for Indian / Bollywood catalog)
-        try {
-            val query = java.net.URLEncoder.encode("$cleanTitle $cleanArtist", "UTF-8")
-            val endpoint = "https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=android&q=$query&n=3&p=1"
-            val res = ProviderHttpClient.getJson(endpoint, rateGuard = null, providerName = "JioSaavn")
-            val results = res.json?.optJSONArray("results")
-            if (results != null) {
-                for (i in 0 until results.length()) {
-                    val item = results.optJSONObject(i) ?: continue
-                    val moreInfo = item.optJSONObject("more_info")
-                    val vlink = moreInfo?.optString("vlink")?.takeIf { it.startsWith("http") }
-                    val encrypted = moreInfo?.optString("encrypted_media_url").orEmpty()
-                    val highQuality = if (encrypted.isNotEmpty()) JioSaavnProvider.decryptMediaUrl(encrypted, false) else null
-                    val chosen = highQuality ?: vlink
-                    if (chosen != null) {
-                        val normalized = ProviderNormalizer.normalizeHttpsUrl(chosen)
-                        if (normalized != null) {
-                            putCachedStreamUrl(cacheKey, normalized)
-                            return@withContext normalized
-                        }
-                    }
+        // Race rate-guarded fallback providers concurrently so fallback completes in 1 RTT
+        val resolved = coroutineScope {
+            val itunesDeferred = if (ITunesProvider.rateGuard.remainingCooldownSeconds() == 0L) {
+                async {
+                    ITunesProvider.searchTracks(query = query, languages = langHint, limit = 5)
+                        .tracks.firstOrNull { !it.previewUrl.isNullOrBlank() }?.previewUrl
                 }
-            }
-        } catch (_: Exception) {}
+            } else null
+
+            val saavnDeferred = if (JioSaavnProvider.rateGuard.remainingCooldownSeconds() == 0L) {
+                async {
+                    JioSaavnProvider.searchTracks(query = query, languages = langHint, limit = 5)
+                        .tracks.firstOrNull { !it.previewUrl.isNullOrBlank() }?.previewUrl
+                }
+            } else null
+
+            itunesDeferred?.await() ?: saavnDeferred?.await()
+        }
+
+        if (!resolved.isNullOrBlank()) {
+            putCachedStreamUrl(cacheKey, resolved)
+            return@withContext resolved
+        }
 
         null
     }
@@ -349,10 +436,14 @@ object YouTubeMusicProvider : MusicProviderClient {
         root: JSONObject,
         requestedGenre: Genre?,
         targetLanguages: Set<String>,
-        fallbackCountry: String
+        fallbackCountry: String,
+        applyLanguageFilter: Boolean = true
     ): List<Track> {
         val renderers = mutableListOf<JSONObject>()
-        collectResponsiveRenderers(root, renderers)
+        collectFastShelfRenderers(root, renderers)
+        if (renderers.isEmpty()) {
+            collectResponsiveRenderers(root, renderers)
+        }
 
         val tracks = mutableListOf<Track>()
         for (renderer in renderers) {
@@ -362,14 +453,17 @@ object YouTubeMusicProvider : MusicProviderClient {
                 ?: continue
             if (title.isBlank()) continue
 
+            val secondColRuns = extractColumnRuns(flexCols.optJSONObject(1))
             val secondColText = extractColumnText(flexCols.optJSONObject(1)).orEmpty()
+            if (isExplicitVideoRenderer(secondColRuns, secondColText)) {
+                continue
+            }
             val (rawArtists, albumName, durationSec) = parseSubtitleSegments(
-                runs = extractColumnRuns(flexCols.optJSONObject(1)),
+                runs = secondColRuns,
                 fallbackLine = secondColText
             )
 
-            // Block compilations, "best of", jukeboxes, and long multi-track videos
-            if (isCompilationOrMixTrack(title, durationSec)) {
+            if (isCompilationOrMixTrack(title, rawArtists, albumName, durationSec)) {
                 continue
             }
 
@@ -385,12 +479,14 @@ object YouTubeMusicProvider : MusicProviderClient {
                 fallbackCountry = fallbackCountry
             )
 
-            if (!ProviderNormalizer.matchesLanguageSelection(
+            if (applyLanguageFilter && !ProviderNormalizer.matchesLanguageSelection(
                     targetLanguages = targetLanguages,
                     explicitLanguage = detectedLanguage,
                     title = title,
                     artist = displayArtist,
-                    album = albumName
+                    album = albumName,
+                    requestedGenre = requestedGenre,
+                    fallbackCountry = fallbackCountry
                 )
             ) {
                 continue
@@ -408,8 +504,6 @@ object YouTubeMusicProvider : MusicProviderClient {
                     artist = displayArtist,
                     genre = resolvedGenre,
                     durationSeconds = durationSec,
-                    bpm = null,
-                    musicalKey = null,
                     previewUrl = "$YTM_SCHEME_PREFIX$videoId",
                     coverGradient = coverColors,
                     glowColor = coverColors.first(),
@@ -424,45 +518,73 @@ object YouTubeMusicProvider : MusicProviderClient {
         return tracks
     }
 
+    internal data class AudioFormatCandidate(
+        val mimeType: String,
+        val bitrate: Int,
+        val url: String
+    )
+
     internal fun extractBestAudioUrl(playerJson: JSONObject): String? {
         val streamingData = playerJson.optJSONObject("streamingData") ?: return null
-        val adaptive = streamingData.optJSONArray("adaptiveFormats")
-        var bestMp4Url: String? = null
-        var bestMp4Bitrate = -1
-        var bestWebmUrl: String? = null
-        var bestWebmBitrate = -1
+        val adaptive = streamingData.optJSONArray("adaptiveFormats") ?: return null
+        // Never inspect or fall back to progressive streamingData.formats (muxed video+audio)
+        val candidates = ArrayList<AudioFormatCandidate>(adaptive.length())
+        for (i in 0 until adaptive.length()) {
+            val fmt = adaptive.optJSONObject(i) ?: continue
+            val url = fmt.optString("url").takeIf { it.startsWith("http") } ?: continue
+            val mime = fmt.optString("mimeType")
+            val bitrate = fmt.optInt("bitrate", 0)
+            candidates.add(AudioFormatCandidate(mimeType = mime, bitrate = bitrate, url = url))
+        }
+        return selectBestPreviewAudioUrl(candidates)
+    }
 
-        if (adaptive != null) {
-            for (i in 0 until adaptive.length()) {
-                val fmt = adaptive.optJSONObject(i) ?: continue
-                val url = fmt.optString("url").takeIf { it.startsWith("http") } ?: continue
-                val mime = fmt.optString("mimeType").lowercase()
-                val bitrate = fmt.optInt("bitrate", 0)
-                if (mime.startsWith("audio/mp4")) {
-                    if (bitrate >= bestMp4Bitrate) {
-                        bestMp4Bitrate = bitrate
-                        bestMp4Url = url
+    internal fun selectBestPreviewAudioUrl(candidates: List<AudioFormatCandidate>): String? {
+        // Audio-only selection strictly from adaptiveFormats; prefer <= 160kbps close to 128kbps for 30s previews
+        var preferredMp4Url: String? = null
+        var preferredMp4Bitrate = -1
+        var fallbackMp4Url: String? = null
+        var fallbackMp4LowestBitrate = Int.MAX_VALUE
+
+        var preferredWebmUrl: String? = null
+        var preferredWebmBitrate = -1
+        var fallbackWebmUrl: String? = null
+        var fallbackWebmLowestBitrate = Int.MAX_VALUE
+
+        for (fmt in candidates) {
+            val mime = fmt.mimeType.lowercase()
+            if (mime.contains("video")) continue
+            val url = fmt.url.takeIf { it.startsWith("http") } ?: continue
+            val bitrate = fmt.bitrate
+            if (mime.startsWith("audio/mp4")) {
+                if (bitrate in 1..PREVIEW_MAX_PREFERRED_BITRATE_BPS) {
+                    if (bitrate >= preferredMp4Bitrate ||
+                        kotlin.math.abs(bitrate - PREVIEW_IDEAL_BITRATE_BPS) < kotlin.math.abs(preferredMp4Bitrate - PREVIEW_IDEAL_BITRATE_BPS)
+                    ) {
+                        preferredMp4Bitrate = bitrate
+                        preferredMp4Url = url
                     }
-                } else if (mime.startsWith("audio/webm")) {
-                    if (bitrate >= bestWebmBitrate) {
-                        bestWebmBitrate = bitrate
-                        bestWebmUrl = url
+                } else if (bitrate < fallbackMp4LowestBitrate) {
+                    fallbackMp4LowestBitrate = bitrate
+                    fallbackMp4Url = url
+                }
+            } else if (mime.startsWith("audio/webm")) {
+                if (bitrate in 1..PREVIEW_MAX_PREFERRED_BITRATE_BPS) {
+                    if (bitrate >= preferredWebmBitrate ||
+                        kotlin.math.abs(bitrate - PREVIEW_IDEAL_BITRATE_BPS) < kotlin.math.abs(preferredWebmBitrate - PREVIEW_IDEAL_BITRATE_BPS)
+                    ) {
+                        preferredWebmBitrate = bitrate
+                        preferredWebmUrl = url
                     }
+                } else if (bitrate < fallbackWebmLowestBitrate) {
+                    fallbackWebmLowestBitrate = bitrate
+                    fallbackWebmUrl = url
                 }
             }
         }
-        if (bestMp4Url != null) return ProviderNormalizer.normalizeHttpsUrl(bestMp4Url)
-        if (bestWebmUrl != null) return ProviderNormalizer.normalizeHttpsUrl(bestWebmUrl)
 
-        val progressive = streamingData.optJSONArray("formats")
-        if (progressive != null) {
-            for (i in 0 until progressive.length()) {
-                val fmt = progressive.optJSONObject(i) ?: continue
-                val url = fmt.optString("url").takeIf { it.startsWith("http") } ?: continue
-                return ProviderNormalizer.normalizeHttpsUrl(url)
-            }
-        }
-        return null
+        val chosen = preferredMp4Url ?: preferredWebmUrl ?: fallbackMp4Url ?: fallbackWebmUrl
+        return chosen?.let { ProviderNormalizer.normalizeHttpsUrl(it) }
     }
 
     internal fun upgradeYtmArtworkUrl(rawUrl: String?, videoId: String): String {
@@ -491,14 +613,49 @@ object YouTubeMusicProvider : MusicProviderClient {
         }
     }
 
-    private val COMPILATION_REGEX = Regex(
-        """(?i)\b(best\s*of|top\s*\d+|best\s*songs|famous\s*songs|jukebox|audio\s*jukebox|all\s*songs|mashup|mega\s*mix|collection|greatest\s*hits|non\s*stop|full\s*album)\b"""
-    )
+    private fun isExplicitVideoRenderer(runs: JSONArray?, fallbackLine: String): Boolean {
+        if (runs != null) {
+            for (i in 0 until runs.length()) {
+                val txt = runs.optJSONObject(i)?.optString("text")?.trim().orEmpty()
+                if (txt.equals("Video", ignoreCase = true)) return true
+            }
+        }
+        return fallbackLine.split("•").any { it.trim().equals("Video", ignoreCase = true) }
+    }
 
-    fun isCompilationOrMixTrack(title: String, durationSec: Int): Boolean {
-        if (COMPILATION_REGEX.containsMatchIn(title)) return true
-        if (durationSec > 390) return true
-        return false
+    fun isCompilationOrMixTrack(
+        title: String,
+        artist: String = "",
+        album: String = "",
+        durationSec: Int = 0
+    ): Boolean = ProviderNormalizer.isLowQualityOrMixTrack(
+        title = title,
+        artist = artist,
+        album = album,
+        durationSec = durationSec
+    ) || durationSec > 390
+
+    private fun collectFastShelfRenderers(root: JSONObject, out: MutableList<JSONObject>) {
+        val tabs = root.optJSONObject("contents")
+            ?.optJSONObject("tabbedSearchResultsRenderer")
+            ?.optJSONArray("tabs") ?: return
+        for (t in 0 until tabs.length()) {
+            val sections = tabs.optJSONObject(t)
+                ?.optJSONObject("tabRenderer")
+                ?.optJSONObject("content")
+                ?.optJSONObject("sectionListRenderer")
+                ?.optJSONArray("contents") ?: continue
+            for (s in 0 until sections.length()) {
+                val shelfItems = sections.optJSONObject(s)
+                    ?.optJSONObject("musicShelfRenderer")
+                    ?.optJSONArray("contents") ?: continue
+                for (i in 0 until shelfItems.length()) {
+                    val renderer = shelfItems.optJSONObject(i)
+                        ?.optJSONObject("musicResponsiveListItemRenderer") ?: continue
+                    out.add(renderer)
+                }
+            }
+        }
     }
 
     private fun collectResponsiveRenderers(node: Any?, out: MutableList<JSONObject>) {
@@ -570,7 +727,6 @@ object YouTubeMusicProvider : MusicProviderClient {
         var durationSec = 0
 
         if (runs != null && runs.length() > 0) {
-            // Split bullet-separated groups cleanly
             val currentGroup = mutableListOf<JSONObject>()
             val groups = mutableListOf<List<JSONObject>>()
             for (i in 0 until runs.length()) {
@@ -657,12 +813,18 @@ object YouTubeMusicProvider : MusicProviderClient {
     }
 
     @Synchronized
-    private fun putCachedStreamUrl(videoId: String, url: String) {
-        if (streamCache.size >= 80) {
-            val oldest = streamCache.keys.firstOrNull()
-            if (oldest != null) streamCache.remove(oldest)
+    private fun putCachedStreamUrl(videoId: String, url: String, userAgent: String = YTM_STREAM_USER_AGENT) {
+        if (urlUserAgentMap.size >= MAX_STREAM_CACHE * 2) {
+            urlUserAgentMap.clear()
         }
-        streamCache[videoId] = CachedStream(url, System.currentTimeMillis())
+        urlUserAgentMap[url] = userAgent
+        streamCache[videoId] = CachedStream(url, userAgent, System.currentTimeMillis())
+    }
+
+    @Synchronized
+    fun clearStreamCache() {
+        streamCache.clear()
+        urlUserAgentMap.clear()
     }
 
     private data class PlayerClientProfile(
@@ -675,6 +837,6 @@ object YouTubeMusicProvider : MusicProviderClient {
 
     override fun clearQueryCache() {
         rateGuard.clearQueryCache()
-        synchronized(this) { streamCache.clear() }
+        clearStreamCache()
     }
 }

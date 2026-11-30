@@ -3,36 +3,13 @@
 import com.chandyou.tunelyx.model.Genre
 import com.chandyou.tunelyx.model.MusicProvider
 import com.chandyou.tunelyx.model.Track
+import com.chandyou.tunelyx.model.TrackStyle
 import com.chandyou.tunelyx.model.cleanTrackTitle
 import com.chandyou.tunelyx.model.splitArtistNames
 import kotlinx.coroutines.sync.Mutex
+import org.json.JSONArray
 import java.net.URLEncoder
 
-/**
- * Dedicated Apple iTunes Search API provider handler.
- *
- * Real response payload reference schema (queried from https://itunes.apple.com/search):
- * ```json
- * {
- *   "wrapperType": "track",
- *   "kind": "song",
- *   "artistId": 484568188,
- *   "collectionId": 1653219847,
- *   "trackId": 1653219849,
- *   "artistName": "Arijit Singh, Sachin-Jigar & Amitabh Bhattacharya",
- *   "collectionName": "Apna Bana Le (From \"Bhediya\") - Single",
- *   "trackName": "Apna Bana Le (From \"Bhediya\")",
- *   "previewUrl": "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/eb/27/61/eb2761c7-d606-0912-dff0-2dc6b69974bd/mzaf_2023722930851223219.plus.aac.p.m4a",
- *   "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/Music122/v4/2e/0b/c0/2e0bc070-112f-a827-6ad8-6bc64f7caaff/840214460180.png/100x100bb.jpg",
- *   "releaseDate": "2022-11-05T12:00:00Z",
- *   "trackTimeMillis": 261702,
- *   "country": "IND",
- *   "currency": "INR",
- *   "primaryGenreName": "Bollywood",
- *   "isStreamable": true
- * }
- * ```
- */
 object ITunesProvider : MusicProviderClient {
 
     override val provider: MusicProvider = MusicProvider.ITUNES
@@ -52,19 +29,104 @@ object ITunesProvider : MusicProviderClient {
         limit: Int,
         isColdStart: Boolean,
         artistSeed: String?,
-        page: Int
+        page: Int,
+        exclusionFilter: DiscoveryExclusionFilter,
+        preferredArtists: List<String>,
+        languageAffinities: Map<String, Int>,
+        styleAffinities: Map<TrackStyle, Int>
     ): ProviderFetchResult {
         val targetLanguages = if (languages.isNotEmpty()) languages else setOf("Hindi")
-        // Rotate queried language cleanly by page to prevent burst calls to Apple Search API
-        val langIndex = ((page - 1).coerceAtLeast(0)) % targetLanguages.size
-        val lang = targetLanguages.elementAt(langIndex)
+        val normalizedPage = page.coerceAtLeast(1)
+        val langBatch = ProviderNormalizer.selectLanguageBatch(
+            targetLanguages = targetLanguages,
+            page = normalizedPage,
+            maxBatchSize = 2,
+            languageAffinities = languageAffinities
+        ).ifEmpty { listOf("Hindi") }
+        val langIndex = (normalizedPage - 1) % langBatch.size
+        val lang = langBatch[langIndex]
+        // Compute independent pagination per language slot so rotating languages starts at offset 0 for each
+        val langPage = ((normalizedPage - 1) / langBatch.size) + 1
         val country = if (lang.equals("English", ignoreCase = true)) "US" else "IN"
-        val effectiveLimit = limit.coerceIn(15, 40)
+        val effectiveLimit = limit.coerceIn(25, 50)
 
-        val queryTerm = ProviderNormalizer.getDiverseQueryTerm(genre, lang, artistSeed, page)
-        val offset = ((page - 1).coerceAtLeast(0) * effectiveLimit)
+        // Use concise 1-2 word search terms for iTunes strict AND matching
+        val queryTerm = ProviderNormalizer.getDiverseQueryTerm(
+            genre = genre,
+            lang = lang,
+            artistSeed = artistSeed,
+            page = langPage,
+            concise = true,
+            exclusionFilter = exclusionFilter,
+            isColdStart = isColdStart,
+            preferredArtists = preferredArtists,
+            styleAffinities = styleAffinities
+        )
+        // Only increment iTunes offset after cycling through multiple concise terms so fresh queries start at offset 0
+        val termCycle = if (artistSeed != null) (langPage - 1) else ((langPage - 1) / 4)
+        val offset = termCycle * 25
         val cacheKey = "itunes::${queryTerm.lowercase()}::country=$country::offset=$offset::limit=$effectiveLimit"
 
+        val rawRes = rateGuard.coalesceFetch(cacheKey) {
+            queryITunes(
+                cacheKey = cacheKey,
+                queryTerm = queryTerm,
+                country = country,
+                limit = effectiveLimit,
+                offset = offset,
+                requestedGenre = genre,
+                targetLanguages = targetLanguages,
+                applyLanguageFilter = true
+            )
+        }
+        val filtered = ProviderNormalizer.filterTracksByExclusion(rawRes.tracks, exclusionFilter)
+        val filteredRatio = if (rawRes.tracks.isNotEmpty()) {
+            (rawRes.tracks.size - filtered.size).toFloat() / rawRes.tracks.size.toFloat()
+        } else 0f
+        return rawRes.copy(
+            tracks = filtered,
+            queryTermUsed = queryTerm,
+            filteredRatio = filteredRatio
+        )
+    }
+
+    override suspend fun searchTracks(
+        query: String,
+        languages: Set<String>,
+        limit: Int
+    ): ProviderFetchResult {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return ProviderFetchResult(emptyList())
+        val country = if (languages.size == 1 && languages.any { it.equals("English", ignoreCase = true) }) "US" else "IN"
+        val effectiveLimit = limit.coerceIn(5, 25)
+        val fetchLimit = (effectiveLimit * 2).coerceIn(15, 45)
+        val cacheKey = "itunes_search::${trimmed.lowercase()}::country=$country::limit=$effectiveLimit"
+
+        val res = rateGuard.coalesceFetch(cacheKey) {
+            queryITunes(
+                cacheKey = cacheKey,
+                queryTerm = trimmed,
+                country = country,
+                limit = fetchLimit,
+                offset = 0,
+                requestedGenre = null,
+                targetLanguages = emptySet(),
+                applyLanguageFilter = false
+            )
+        }
+        return res.copy(tracks = res.tracks.take(effectiveLimit))
+    }
+
+    private suspend fun queryITunes(
+        cacheKey: String,
+        queryTerm: String,
+        country: String,
+        limit: Int,
+        offset: Int,
+        requestedGenre: Genre?,
+        targetLanguages: Set<String>,
+        applyLanguageFilter: Boolean
+    ): ProviderFetchResult {
         rateGuard.getCached(cacheKey)?.let { cached ->
             return ProviderFetchResult(tracks = cached)
         }
@@ -82,15 +144,12 @@ object ITunesProvider : MusicProviderClient {
         var lastWarning: String? = null
 
         try {
-            rateGuard.getCached(cacheKey)?.let { cached ->
-                return ProviderFetchResult(tracks = cached)
-            }
             val slotError = rateGuard.acquireSlotOrError(mutex, "Apple iTunes")
             val httpRes = if (slotError != null) {
                 HttpJsonResult(errorMessage = slotError)
             } else {
                 val encodedQuery = URLEncoder.encode(queryTerm, "UTF-8")
-                val endpoint = "https://itunes.apple.com/search?term=$encodedQuery&country=$country&media=music&entity=song&limit=$effectiveLimit&offset=$offset"
+                val endpoint = "https://itunes.apple.com/search?term=$encodedQuery&country=$country&media=music&entity=song&limit=$limit&offset=$offset"
                 ProviderHttpClient.getJson(endpoint, rateGuard = rateGuard, providerName = "Apple iTunes")
             }
 
@@ -99,74 +158,15 @@ object ITunesProvider : MusicProviderClient {
 
             val dataArray = httpRes.json?.optJSONArray("results")
             if (dataArray != null) {
-                for (i in 0 until dataArray.length()) {
-                    val item = dataArray.getJSONObject(i)
-                    val trackId = "itunes_" + item.optLong("trackId", System.currentTimeMillis() + i).toString()
-                    val title = cleanTrackTitle(ProviderNormalizer.cleanHtmlEntities(item.optString("trackName", "Unknown Track")))
-                    val rawArtist = ProviderNormalizer.cleanHtmlEntities(item.optString("artistName", "Unknown Artist"))
-                    val separatedArtists = splitArtistNames(rawArtist, title)
-                    val displayArtist = separatedArtists.joinToString(", ")
-
-                    val album = ProviderNormalizer.cleanHtmlEntities(item.optString("collectionName", "Single"))
-                    val previewUrl = ProviderNormalizer.normalizeHttpsUrl(
-                        if (item.has("previewUrl")) item.optString("previewUrl") else null
-                    )
-                    val realDurationSec = (item.optLong("trackTimeMillis", 0L) / 1000L).toInt()
-
-                    // 600x600 loads ~2.5x faster than 1000x1000 while staying crisp on high-DPI cards
-                    val rawArtwork = item.optString("artworkUrl100", "")
-                    val artworkUrl = if (rawArtwork.isNotEmpty()) {
-                        ProviderNormalizer.normalizeHttpsUrl(
-                            rawArtwork.replace(Regex("\\d+x\\d+bb\\.jpg"), "600x600bb.jpg")
-                        )
-                    } else null
-
-                    val itunesGenreName = item.optString("primaryGenreName", "")
-                    val detectedLanguage = ProviderNormalizer.detectTrackLanguage(
-                        explicitLanguage = null,
-                        title = title,
-                        artist = displayArtist,
-                        album = album,
-                        extraMeta = itunesGenreName,
+                results.addAll(
+                    parseResultsArray(
+                        dataArray = dataArray,
+                        requestedGenre = requestedGenre,
+                        targetLanguages = targetLanguages,
+                        applyLanguageFilter = applyLanguageFilter,
                         fallbackCountry = country
                     )
-
-                    if (!ProviderNormalizer.matchesLanguageSelection(
-                            targetLanguages = targetLanguages,
-                            explicitLanguage = detectedLanguage,
-                            title = title,
-                            artist = displayArtist,
-                            album = album,
-                            genreMeta = itunesGenreName
-                        )
-                    ) {
-                        continue
-                    }
-
-                    if (!previewUrl.isNullOrEmpty()) {
-                        val resolvedGenre = ProviderNormalizer.resolveTrackGenre(genre, title, displayArtist, album, itunesGenreName)
-                        val coverColors = ProviderNormalizer.generateGradientForTrack(resolvedGenre, title, displayArtist)
-                        results.add(
-                            Track(
-                                id = trackId,
-                                title = title,
-                                artist = displayArtist,
-                                genre = resolvedGenre,
-                                durationSeconds = realDurationSec,
-                                bpm = null,
-                                musicalKey = null,
-                                previewUrl = previewUrl,
-                                coverGradient = coverColors,
-                                glowColor = coverColors.first(),
-                                artworkUrl = artworkUrl,
-                                provider = MusicProvider.ITUNES,
-                                album = album,
-                                language = detectedLanguage,
-                                artists = separatedArtists
-                            )
-                        )
-                    }
-                }
+                )
             }
 
             if (results.isNotEmpty()) {
@@ -181,6 +181,84 @@ object ITunesProvider : MusicProviderClient {
             errorMessage = if (results.isEmpty()) lastError else null,
             warningMessage = lastWarning
         )
+    }
+
+    private fun parseResultsArray(
+        dataArray: JSONArray,
+        requestedGenre: Genre?,
+        targetLanguages: Set<String>,
+        applyLanguageFilter: Boolean,
+        fallbackCountry: String
+    ): List<Track> {
+        val results = mutableListOf<Track>()
+        for (i in 0 until dataArray.length()) {
+            val item = dataArray.optJSONObject(i) ?: continue
+            val trackId = "itunes_" + item.optLong("trackId", System.currentTimeMillis() + i).toString()
+            val title = cleanTrackTitle(ProviderNormalizer.cleanHtmlEntities(item.optString("trackName", "Unknown Track")))
+            val rawArtist = ProviderNormalizer.cleanHtmlEntities(item.optString("artistName", "Unknown Artist"))
+            val separatedArtists = splitArtistNames(rawArtist, title)
+            val displayArtist = separatedArtists.joinToString(", ")
+
+            val album = ProviderNormalizer.cleanHtmlEntities(item.optString("collectionName", "Single"))
+            val previewUrl = ProviderNormalizer.normalizeHttpsUrl(
+                if (item.has("previewUrl")) item.optString("previewUrl") else null
+            )
+            val realDurationSec = (item.optLong("trackTimeMillis", 0L) / 1000L).toInt()
+
+            val rawArtwork = item.optString("artworkUrl100", "")
+            val artworkUrl = if (rawArtwork.isNotEmpty()) {
+                ProviderNormalizer.normalizeHttpsUrl(
+                    rawArtwork.replace(Regex("\\d+x\\d+bb\\.jpg"), "600x600bb.jpg")
+                )
+            } else null
+
+            val itunesGenreName = item.optString("primaryGenreName", "")
+            val detectedLanguage = ProviderNormalizer.detectTrackLanguage(
+                explicitLanguage = null,
+                title = title,
+                artist = displayArtist,
+                album = album,
+                extraMeta = itunesGenreName,
+                fallbackCountry = fallbackCountry
+            )
+
+            if (applyLanguageFilter && !ProviderNormalizer.matchesLanguageSelection(
+                    targetLanguages = targetLanguages,
+                    explicitLanguage = detectedLanguage,
+                    title = title,
+                    artist = displayArtist,
+                    album = album,
+                    genreMeta = itunesGenreName,
+                    requestedGenre = requestedGenre,
+                    fallbackCountry = fallbackCountry
+                )
+            ) {
+                continue
+            }
+
+            if (!previewUrl.isNullOrEmpty()) {
+                val resolvedGenre = ProviderNormalizer.resolveTrackGenre(requestedGenre, title, displayArtist, album, itunesGenreName)
+                val coverColors = ProviderNormalizer.generateGradientForTrack(resolvedGenre, title, displayArtist)
+                results.add(
+                    Track(
+                        id = trackId,
+                        title = title,
+                        artist = displayArtist,
+                        genre = resolvedGenre,
+                        durationSeconds = realDurationSec,
+                        previewUrl = previewUrl,
+                        coverGradient = coverColors,
+                        glowColor = coverColors.first(),
+                        artworkUrl = artworkUrl,
+                        provider = MusicProvider.ITUNES,
+                        album = album,
+                        language = detectedLanguage,
+                        artists = separatedArtists
+                    )
+                )
+            }
+        }
+        return results
     }
 
     override fun clearQueryCache() {

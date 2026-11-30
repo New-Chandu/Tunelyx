@@ -4,19 +4,41 @@ import androidx.compose.ui.graphics.Color
 import com.chandyou.tunelyx.model.Genre
 import com.chandyou.tunelyx.model.MusicProvider
 import com.chandyou.tunelyx.model.Track
+import com.chandyou.tunelyx.model.TrackStyle
+import com.chandyou.tunelyx.model.normalizeTrackKey
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+
+data class DiscoveryExclusionFilter(
+    val blockedArtists: Set<String> = emptySet(),
+    val blockedKeywords: Set<String> = emptySet(),
+    val blockedSongIds: Set<String> = emptySet(),
+    val blockedSongKeys: Set<String> = emptySet(),
+    val suppressedArtists: Set<String> = emptySet(),
+    val exhaustedQueryTerms: Set<String> = emptySet()
+) {
+    val allExcludedArtists: Set<String> = blockedArtists + suppressedArtists
+
+    companion object {
+        val NONE = DiscoveryExclusionFilter()
+    }
+}
 
 data class ProviderFetchResult(
     val tracks: List<Track>,
     val errorMessage: String? = null,
-    val warningMessage: String? = null
+    val warningMessage: String? = null,
+    val queryTermUsed: String? = null,
+    val filteredRatio: Float = 0f
 )
 
 interface MusicProviderClient {
@@ -27,7 +49,17 @@ interface MusicProviderClient {
         limit: Int,
         isColdStart: Boolean,
         artistSeed: String?,
-        page: Int
+        page: Int,
+        exclusionFilter: DiscoveryExclusionFilter = DiscoveryExclusionFilter.NONE,
+        preferredArtists: List<String> = emptyList(),
+        languageAffinities: Map<String, Int> = emptyMap(),
+        styleAffinities: Map<TrackStyle, Int> = emptyMap()
+    ): ProviderFetchResult
+
+    suspend fun searchTracks(
+        query: String,
+        languages: Set<String> = emptySet(),
+        limit: Int = 15
     ): ProviderFetchResult
 
     fun clearQueryCache()
@@ -35,7 +67,7 @@ interface MusicProviderClient {
 
 /**
  * Shared thread-safe rate limiter, request spacing guard, cooldown circuit breaker,
- * and TTL in-memory query cache usable by every music provider.
+ * in-flight request coalescer, and TTL in-memory query cache usable by every music provider.
  */
 class ProviderRateGuard(
     private val minIntervalMs: Long = 350L,
@@ -47,9 +79,34 @@ class ProviderRateGuard(
     private data class CacheEntry(val tracks: List<Track>, val cachedAtMs: Long)
 
     private val queryCache = LinkedHashMap<String, CacheEntry>()
+    private val inFlightFetches = ConcurrentHashMap<String, CompletableDeferred<ProviderFetchResult>>()
     private val requestTimestamps = ArrayDeque<Long>()
     private var lastRequestMs: Long = 0L
     private var cooldownUntilMs: Long = 0L
+
+    /**
+     * Coalesces concurrent callers requesting the exact same [key] into a single upstream request.
+     */
+    suspend fun coalesceFetch(
+        key: String,
+        block: suspend () -> ProviderFetchResult
+    ): ProviderFetchResult {
+        val newDeferred = CompletableDeferred<ProviderFetchResult>()
+        val existing = inFlightFetches.putIfAbsent(key, newDeferred)
+        if (existing != null) {
+            return existing.await()
+        }
+        return try {
+            val result = block()
+            newDeferred.complete(result)
+            result
+        } catch (t: Throwable) {
+            newDeferred.completeExceptionally(t)
+            throw t
+        } finally {
+            inFlightFetches.remove(key, newDeferred)
+        }
+    }
 
     @Synchronized
     fun getCached(key: String, nowMs: Long = System.currentTimeMillis()): List<Track>? {
@@ -127,8 +184,7 @@ class ProviderRateGuard(
     }
 
     /**
-     * Acquires a rate-limit slot under [mutex] and releases the lock before HTTP I/O
-     * so concurrent provider requests never serialize each other's network calls.
+     * Acquires a rate-limit slot under [mutex] and releases the lock before HTTP I/O.
      * Returns null when cleared to proceed, or a user-facing rate-limit message.
      */
     suspend fun acquireSlotOrError(mutex: Mutex, providerName: String): String? {
@@ -155,10 +211,18 @@ data class HttpJsonResult(
     val warningMessage: String? = null
 )
 
+data class HttpTextResult(
+    val body: String? = null,
+    val statusCode: Int = 0,
+    val errorMessage: String? = null,
+    val warningMessage: String? = null
+)
+
 object ProviderHttpClient {
+    internal const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024 // 4 MB safety cap against OOM
+
     init {
         try {
-            // Enable persistent HTTP keep-alive connection pooling across provider requests
             System.setProperty("http.keepAlive", "true")
             System.setProperty("http.maxConnections", "8")
         } catch (_: SecurityException) {
@@ -172,7 +236,7 @@ object ProviderHttpClient {
         providerName: String = "Music server",
         headers: Map<String, String> = emptyMap()
     ): HttpJsonResult {
-        return executeJsonRequest(
+        val textRes = executeTextRequest(
             urlString = urlString,
             method = "GET",
             jsonBody = null,
@@ -180,6 +244,7 @@ object ProviderHttpClient {
             rateGuard = rateGuard,
             providerName = providerName
         )
+        return toJsonResult(textRes, providerName)
     }
 
     fun postJson(
@@ -189,7 +254,7 @@ object ProviderHttpClient {
         providerName: String = "Music server",
         headers: Map<String, String> = emptyMap()
     ): HttpJsonResult {
-        return executeJsonRequest(
+        val textRes = executeTextRequest(
             urlString = urlString,
             method = "POST",
             jsonBody = jsonBody,
@@ -197,16 +262,66 @@ object ProviderHttpClient {
             rateGuard = rateGuard,
             providerName = providerName
         )
+        return toJsonResult(textRes, providerName)
     }
 
-    private fun executeJsonRequest(
+    fun getText(
+        urlString: String,
+        providerName: String = "Server",
+        headers: Map<String, String> = emptyMap()
+    ): HttpTextResult {
+        return executeTextRequest(
+            urlString = urlString,
+            method = "GET",
+            jsonBody = null,
+            headers = headers,
+            rateGuard = null,
+            providerName = providerName
+        )
+    }
+
+    internal fun readBoundedUtf8(stream: InputStream, maxBytes: Int = MAX_RESPONSE_BYTES): String {
+        val buffer = ByteArray(8192)
+        val out = ByteArrayOutputStream()
+        var total = 0
+        while (true) {
+            val read = stream.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) {
+                throw IOException("Response exceeded $maxBytes byte limit")
+            }
+            out.write(buffer, 0, read)
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
+    private fun toJsonResult(textRes: HttpTextResult, providerName: String): HttpJsonResult {
+        if (textRes.errorMessage != null) {
+            return HttpJsonResult(errorMessage = textRes.errorMessage, warningMessage = textRes.warningMessage)
+        }
+        val body = textRes.body ?: return HttpJsonResult(
+            errorMessage = "Empty response received from $providerName.",
+            warningMessage = textRes.warningMessage
+        )
+        return try {
+            HttpJsonResult(json = JSONObject(body), warningMessage = textRes.warningMessage)
+        } catch (_: org.json.JSONException) {
+            HttpJsonResult(
+                errorMessage = "Invalid response received from $providerName.",
+                warningMessage = textRes.warningMessage
+            )
+        }
+    }
+
+    private fun executeTextRequest(
         urlString: String,
         method: String,
         jsonBody: String?,
         headers: Map<String, String>,
         rateGuard: ProviderRateGuard?,
         providerName: String
-    ): HttpJsonResult {
+    ): HttpTextResult {
         var connection: HttpURLConnection? = null
         val startMs = System.currentTimeMillis()
         var warning: String? = null
@@ -240,41 +355,42 @@ object ProviderHttpClient {
             }
 
             if (code in 200..299) {
-                val content = BufferedReader(InputStreamReader(connection.inputStream)).use { it.readText() }
-                HttpJsonResult(json = JSONObject(content), warningMessage = warning)
+                val content = connection.inputStream.use { readBoundedUtf8(it) }
+                HttpTextResult(body = content, statusCode = code, warningMessage = warning)
             } else {
-                // Drain errorStream cleanly so Android's HttpURLConnection keeps the socket pooled
                 try {
-                    connection.errorStream?.use { it.readBytes() }
+                    connection.errorStream?.use { readBoundedUtf8(it, maxBytes = 64 * 1024) }
                 } catch (_: Exception) {
                 }
                 val retryAfterSec = connection.getHeaderField("Retry-After")?.toLongOrNull()
                 if (code == 429 || (code == 403 && retryAfterSec != null)) {
                     rateGuard?.triggerCooldown(retryAfterSec)
                     val waitSec = rateGuard?.remainingCooldownSeconds() ?: 60L
-                    HttpJsonResult(
+                    HttpTextResult(
+                        statusCode = code,
                         errorMessage = "$providerName rate limit reached (HTTP $code). Cooling down for ${waitSec}s.",
                         warningMessage = warning
                     )
                 } else {
-                    HttpJsonResult(
+                    HttpTextResult(
+                        statusCode = code,
                         errorMessage = "$providerName not responding properly (HTTP $code).",
                         warningMessage = warning
                     )
                 }
             }
-        } catch (e: java.net.UnknownHostException) {
-            HttpJsonResult(errorMessage = "No internet connection. Please check Wi-Fi or mobile data.")
-        } catch (e: java.net.ConnectException) {
-            HttpJsonResult(errorMessage = "No internet or $providerName unreachable. Retrying...")
-        } catch (e: java.net.SocketTimeoutException) {
-            HttpJsonResult(errorMessage = "$providerName is not responding (timed out). Internet may be slow.")
-        } catch (e: javax.net.ssl.SSLException) {
-            HttpJsonResult(errorMessage = "Secure connection failed while reaching $providerName.")
-        } catch (e: org.json.JSONException) {
-            HttpJsonResult(errorMessage = "Invalid response received from $providerName.")
+        } catch (_: java.net.UnknownHostException) {
+            HttpTextResult(errorMessage = "No internet connection. Please check Wi-Fi or mobile data.")
+        } catch (_: java.net.ConnectException) {
+            HttpTextResult(errorMessage = "Unable to reach $providerName. Check your connection.")
+        } catch (_: java.net.SocketTimeoutException) {
+            HttpTextResult(errorMessage = "$providerName is not responding (timed out). Internet may be slow.")
+        } catch (_: javax.net.ssl.SSLException) {
+            HttpTextResult(errorMessage = "Secure connection failed while reaching $providerName.")
+        } catch (e: IOException) {
+            HttpTextResult(errorMessage = "Response read error ($providerName): ${e.localizedMessage ?: "I/O failed"}")
         } catch (e: Exception) {
-            HttpJsonResult(errorMessage = "Network error ($providerName): ${e.localizedMessage ?: "connection failed"}")
+            HttpTextResult(errorMessage = "Network error ($providerName): ${e.localizedMessage ?: "connection failed"}")
         } finally {
             connection?.disconnect()
         }
@@ -349,8 +465,16 @@ object ProviderNormalizer {
         return when {
             listOf("hip hop", "hip-hop", "rap", "divine", "emiway", "seedhe maut", "raftaar", "badshah", "krsna", "mc stan", "gully", "cypher", "freestyle")
                 .any { combined.contains(it) } -> Genre.HIPHOP
+            listOf("haryanvi", "sapna choudhary", "masoom sharma", "gulzaar chhaniwala", "khassa aala chahar", "pranjal dahiya")
+                .any { combined.contains(it) } -> Genre.HARYANVI
             listOf("punjabi", "diljit", "karan aujla", "sidhu moose", "ap dhillon", "shubh", "gurdas", "bhangra", "jatt")
                 .any { combined.contains(it) } -> Genre.PUNJABI
+            listOf("folk", "desi folk", "haveli", "banni", "ragni")
+                .any { combined.contains(it) } -> Genre.DESI_FOLK
+            listOf("rock", "metal", "punk", "linkin park", "coldplay", "imagine dragons", "green day", "nirvana")
+                .any { combined.contains(it) } -> Genre.ROCK
+            listOf("r&b", "rnb", "soul", "the weeknd", "frank ocean", "sza", "bruno mars", "khalid")
+                .any { combined.contains(it) } -> Genre.RNB
             hasSadTone || listOf("unplugged", "acoustic", "sufi", "lofi", "lo-fi", "stripped", "piano", "qawwali", "ghazal", "peaceful")
                 .any { combined.contains(it) } -> Genre.ACOUSTIC
             !hasSadTone && listOf("remix", "dj ", "party", "dance", "club", "edm", "electronic", "mashup", "disco", "bass")
@@ -362,7 +486,7 @@ object ProviderNormalizer {
             else -> {
                 val detected = detectTrackLanguage(null, title, artist, album, extraMeta)
                 if (detected.equals("English", ignoreCase = true) || WESTERN_ARTIST_TOKENS.any { artist.lowercase().contains(it) }) {
-                    Genre.INDIE
+                    Genre.ENGLISH_POP
                 } else {
                     Genre.BOLLYWOOD
                 }
@@ -370,11 +494,6 @@ object ProviderNormalizer {
         }
     }
 
-    /**
-     * Consistent cross-provider language & genre filter:
-     * - Enforces target languages and blocks English leakage into Bollywood
-     * - Eliminates sad and heartbroken songs from Party & Dance
-     */
     fun matchesLanguageSelection(
         targetLanguages: Set<String>,
         explicitLanguage: String?,
@@ -382,18 +501,17 @@ object ProviderNormalizer {
         artist: String,
         album: String,
         genreMeta: String = "",
-        requestedGenre: Genre? = null
+        requestedGenre: Genre? = null,
+        fallbackCountry: String = ""
     ): Boolean {
         val combined = "$title $artist $album $genreMeta".lowercase()
 
-        // Hard Filter: Party & Dance must NEVER contain sad, crying, or heartbreak tracks
         if (requestedGenre == Genre.DANCE) {
             if (SAD_OR_SLOW_KEYWORDS.any { combined.contains(it) }) {
                 return false
             }
         }
 
-        // Hard Filter: Bollywood is strictly Indian / Hindi cinema music; never admit English pop tracks
         if (requestedGenre == Genre.BOLLYWOOD) {
             if (explicitLanguage != null && explicitLanguage.equals("english", ignoreCase = true)) {
                 return false
@@ -401,7 +519,7 @@ object ProviderNormalizer {
             if (WESTERN_ARTIST_TOKENS.any { artist.lowercase().contains(it) }) {
                 return false
             }
-            val detected = detectTrackLanguage(explicitLanguage, title, artist, album, genreMeta)
+            val detected = detectTrackLanguage(explicitLanguage, title, artist, album, genreMeta, fallbackCountry = fallbackCountry)
             if (detected.equals("English", ignoreCase = true)) {
                 return false
             }
@@ -423,13 +541,12 @@ object ProviderNormalizer {
             if (WESTERN_ARTIST_TOKENS.any { artist.lowercase().contains(it) }) {
                 return false
             }
-            val detected = detectTrackLanguage(null, title, artist, album, genreMeta)
+            val detected = detectTrackLanguage(null, title, artist, album, genreMeta, fallbackCountry = fallbackCountry)
             if (detected.equals("English", ignoreCase = true)) {
                 return false
             }
         }
 
-        // If user selected only specific regional languages, avoid cross-regional mismatches tagged in text
         val allowedLower = targetLanguages.map { it.lowercase() }.toSet()
         for (lang in allowedLower) {
             val conflicts = REGIONAL_CONFLICT_TOKENS[lang].orEmpty()
@@ -442,10 +559,6 @@ object ProviderNormalizer {
         return true
     }
 
-    /**
-     * Resolves actual song language from explicit provider tags first, falling back to
-     * Unicode script and regional/artist cues rather than blindly inheriting the search filter.
-     */
     fun detectTrackLanguage(
         explicitLanguage: String?,
         title: String,
@@ -459,7 +572,6 @@ object ProviderNormalizer {
         }
 
         val combined = "$title $artist $album $extraMeta"
-        // Check native Indian Unicode scripts in title/album/artist
         for (ch in combined) {
             when (ch.code) {
                 in 0x0900..0x097F -> return "Hindi"
@@ -500,8 +612,9 @@ object ProviderNormalizer {
             lower.contains("malayalam") || lower.contains("mollywood") -> "Malayalam"
             hasIndianScriptHint -> "Hindi"
             fallbackCountry.equals("US", ignoreCase = true) ||
-                listOf("billboard", "edm", "trap", "hip-hop", "r&b", "dance", "electronic", "house", "pop", "rock")
-                    .any { extraMeta.lowercase().contains(it) } -> "English"
+                (!fallbackCountry.equals("IN", ignoreCase = true) &&
+                    listOf("billboard", "edm", "trap", "hip-hop", "r&b", "dance", "electronic", "house", "pop", "rock")
+                        .any { extraMeta.lowercase().contains(it) }) -> "English"
             else -> null
         }
     }
@@ -511,16 +624,165 @@ object ProviderNormalizer {
         return if (cleaned.isEmpty()) "" else cleaned.lowercase().replaceFirstChar { it.uppercase() }
     }
 
+    fun selectLanguageBatch(
+        targetLanguages: Set<String>,
+        page: Int,
+        maxBatchSize: Int = 3,
+        languageAffinities: Map<String, Int> = emptyMap()
+    ): List<String> {
+        val list = targetLanguages.toList()
+        if (list.size <= maxBatchSize) return list
+        if (languageAffinities.isEmpty()) {
+            val start = ((page.coerceAtLeast(1) - 1) * maxBatchSize) % list.size
+            return (0 until maxBatchSize).map { i -> list[(start + i) % list.size] }
+        }
+
+        // Prioritize top-affinity languages while keeping a rotating exploration slot so minority choices stay fresh
+        val sortedByAffinity = list.sortedByDescending { lang ->
+            languageAffinities.entries.firstOrNull { it.key.equals(lang, ignoreCase = true) }?.value ?: 50
+        }
+        val exploitCount = (maxBatchSize - 1).coerceAtLeast(1)
+        val exploitLangs = sortedByAffinity.take(exploitCount)
+        val explorePool = sortedByAffinity.drop(exploitCount)
+        if (explorePool.isEmpty()) return exploitLangs
+        val explorePick = explorePool[(page.coerceAtLeast(1) - 1) % explorePool.size]
+        return exploitLangs + explorePick
+    }
+
+    /**
+     * Infers style cues from track metadata independently of the active genre filter chip
+     * so tracks within a single genre still rank differently per user taste.
+     */
+    fun inferTrackStyles(track: Track): Set<TrackStyle> {
+        val text = "${track.title} ${track.artist} ${track.album.orEmpty()}".lowercase()
+        val styles = mutableSetOf<TrackStyle>()
+
+        if (SAD_OR_SLOW_KEYWORDS.any { text.contains(it) } ||
+            listOf("acoustic", "unplugged", "sufi", "stripped", "piano", "ghazal", "qawwali", "lofi", "lo-fi")
+                .any { text.contains(it) }
+        ) {
+            styles.add(TrackStyle.ACOUSTIC_CHILL)
+        }
+        if (listOf("remix", "party", "dance", "club", "edm", "electronic", "dj ", "mashup", "upbeat", "disco", "bass")
+                .any { text.contains(it) }
+        ) {
+            styles.add(TrackStyle.UPBEAT_DANCE)
+        }
+        if (listOf("rap", "hip hop", "hip-hop", "cypher", "freestyle", "trap", "drill", "diss")
+                .any { text.contains(it) } || track.genre == Genre.HIPHOP
+        ) {
+            styles.add(TrackStyle.HIPHOP_RAP)
+        }
+        if (listOf("indie", "alternative", "folk", "rock").any { text.contains(it) } || track.genre == Genre.INDIE) {
+            styles.add(TrackStyle.INDIE_ALT)
+        }
+        if (listOf("90s", "80s", "retro", "classic", "golden", "kishore", "kumar sanu", "alka yagnik", "rafi")
+                .any { text.contains(it) } || track.genre == Genre.RETRO
+        ) {
+            styles.add(TrackStyle.RETRO_CLASSIC)
+        }
+        if (listOf("love", "ishq", "pyar", "pyaar", "mohabbat", "dil", "romantic", "jaan", "sajna", "tum", "tera", "mere")
+                .any { text.contains(it) }
+        ) {
+            styles.add(TrackStyle.ROMANTIC)
+        }
+
+        if (styles.isEmpty()) {
+            val defaultStyle = when (track.genre) {
+                Genre.DANCE, Genre.PUNJABI, Genre.ENGLISH_POP, Genre.HARYANVI -> TrackStyle.UPBEAT_DANCE
+                Genre.ACOUSTIC, Genre.DESI_FOLK -> TrackStyle.ACOUSTIC_CHILL
+                Genre.HIPHOP -> TrackStyle.HIPHOP_RAP
+                Genre.INDIE, Genre.ROCK -> TrackStyle.INDIE_ALT
+                Genre.RETRO -> TrackStyle.RETRO_CLASSIC
+                Genre.BOLLYWOOD, Genre.RNB -> TrackStyle.ROMANTIC
+            }
+            styles.add(defaultStyle)
+        }
+        return styles
+    }
+
+    private val LOW_QUALITY_OR_MIX_REGEX = Regex(
+        """(?i)\b(best\s*of|top\s*\d+|best\s*songs|famous\s*songs|jukebox|audio\s*jukebox|all\s*songs|mashup|mega\s*mix|non\s*-?\s*stop|collection|greatest\s*hits|full\s*album|slowed|reverb|8d\s*audio|nightcore|sped\s*up|bass\s*boosted|dj\s*mix|dj\s*remix|party\s*mix|party\s*hits|party\s*songs|club\s*mix|type\s*beat|ringtone|lofi\s*flip|ai\s*cover|ai\s*generated|ai\s*version|suno|udio|karaoke\s*version|instrumental\s*mix)\b"""
+    )
+    private val MASHUP_CROSS_JOIN_REGEX = Regex("""(?i)\S+\s+(?:x|×|vs\.?)\s+\S+""")
+
+    fun isLowQualityOrMixTrack(
+        title: String,
+        artist: String = "",
+        album: String = "",
+        durationSec: Int = 0
+    ): Boolean {
+        if (durationSec > 420) return true
+        if (durationSec in 1..44) return true
+        if (LOW_QUALITY_OR_MIX_REGEX.containsMatchIn(title)) return true
+        if (album.isNotBlank() && LOW_QUALITY_OR_MIX_REGEX.containsMatchIn(album)) return true
+        if (MASHUP_CROSS_JOIN_REGEX.containsMatchIn(title)) return true
+        if (artist.isNotBlank() && LOW_QUALITY_OR_MIX_REGEX.containsMatchIn(artist)) return true
+        return false
+    }
+
+    fun filterTracksByExclusion(
+        tracks: List<Track>,
+        exclusionFilter: DiscoveryExclusionFilter
+    ): List<Track> {
+        if (exclusionFilter == DiscoveryExclusionFilter.NONE) return tracks
+        return tracks.filter { track ->
+            if (exclusionFilter.blockedSongIds.contains(track.id)) return@filter false
+            val trackKey = normalizeTrackKey(track.title, track.artist, track.album)
+            if (exclusionFilter.blockedSongKeys.contains(trackKey)) return@filter false
+
+            val trackArtists = track.displayArtists()
+            val excludedArtists = exclusionFilter.allExcludedArtists
+            if (excludedArtists.isNotEmpty()) {
+                val hasBlockedArtist = excludedArtists.any { blocked ->
+                    track.artist.equals(blocked, ignoreCase = true) ||
+                        trackArtists.any { it.equals(blocked, ignoreCase = true) }
+                }
+                if (hasBlockedArtist) return@filter false
+            }
+
+            if (exclusionFilter.blockedKeywords.isNotEmpty()) {
+                val haystack = "${track.title} ${track.artist} ${track.album.orEmpty()}".lowercase()
+                if (exclusionFilter.blockedKeywords.any { kw ->
+                        val cleaned = kw.trim().lowercase()
+                        cleaned.isNotEmpty() && haystack.contains(cleaned)
+                    }
+                ) {
+                    return@filter false
+                }
+            }
+            true
+        }
+    }
+
     fun getDiverseQueryTerm(
         genre: Genre?,
         lang: String,
         artistSeed: String?,
         page: Int,
-        concise: Boolean = false
+        concise: Boolean = false,
+        exclusionFilter: DiscoveryExclusionFilter = DiscoveryExclusionFilter.NONE,
+        isColdStart: Boolean = false,
+        preferredArtists: List<String> = emptyList(),
+        styleAffinities: Map<TrackStyle, Int> = emptyMap()
     ): String {
-        if (!artistSeed.isNullOrBlank()) return "$artistSeed $lang"
+        if (!artistSeed.isNullOrBlank()) return if (concise) artistSeed.trim() else "$artistSeed $lang"
+
+        // Periodically blend affinity-seeded top liked artist queries during organic discovery
+        if (!isColdStart && page % 3 == 2 && preferredArtists.isNotEmpty()) {
+            val safePreferred = preferredArtists.filter { candidateArtist ->
+                val lower = candidateArtist.trim().lowercase()
+                lower.isNotEmpty() &&
+                    exclusionFilter.allExcludedArtists.none { it.equals(lower, ignoreCase = true) } &&
+                    exclusionFilter.blockedKeywords.none { lower.contains(it.trim().lowercase()) } &&
+                    exclusionFilter.exhaustedQueryTerms.none { it.contains(lower, ignoreCase = true) }
+            }
+            if (safePreferred.isNotEmpty()) {
+                val chosenArtist = safePreferred[(page / 3) % safePreferred.size]
+                return if (concise) chosenArtist.trim() else "$chosenArtist ${genre?.displayName ?: lang}"
+            }
+        }
         if (concise) {
-            // Concise 1-2 keyword terms for concise search queries
             val concisePool = if (lang.equals("Hindi", ignoreCase = true)) {
                 when (genre) {
                     null -> listOf("bollywood", "arijit singh", "hindi", "pritam", "punjabi", "indie hindi")
@@ -531,10 +793,18 @@ object ProviderNormalizer {
                     Genre.ACOUSTIC -> listOf("unplugged hindi", "sufi", "lofi hindi", "atif aslam", "acoustic hindi")
                     Genre.RETRO -> listOf("kumar sanu", "kishore kumar", "90s bollywood", "udit narayan")
                     Genre.PUNJABI -> listOf("punjabi", "diljit dosanjh", "karan aujla", "ap dhillon")
+                    Genre.ENGLISH_POP -> listOf("pop hits", "dua lipa", "ed sheeran", "taylor swift")
+                    Genre.ROCK -> listOf("coldplay", "imagine dragons", "hindi rock", "local train")
+                    Genre.RNB -> listOf("the weeknd", "bruno mars", "sza", "rnb hits")
+                    Genre.HARYANVI -> listOf("haryanvi", "masoom sharma", "gulzaar chhaniwala")
+                    Genre.DESI_FOLK -> listOf("coke studio india", "indian folk", "punjabi folk")
                 }
             } else if (lang.equals("English", ignoreCase = true)) {
                 when (genre) {
                     null -> listOf("top hits", "pop hits", "weekend", "billboard")
+                    Genre.ENGLISH_POP -> listOf("pop hits", "taylor swift", "dua lipa", "billie eilish", "sabrina carpenter")
+                    Genre.ROCK -> listOf("rock hits", "alternative rock", "coldplay", "imagine dragons", "linkin park")
+                    Genre.RNB -> listOf("rnb soul", "the weeknd", "bruno mars", "sza", "frank ocean")
                     Genre.HIPHOP -> listOf("hip hop", "rap", "kendrick", "drake", "travis scott")
                     Genre.INDIE -> listOf("indie pop", "alternative", "tame impala", "arctic monkeys")
                     Genre.DANCE -> listOf("dance", "edm", "calvin harris", "david guetta", "house")
@@ -549,14 +819,17 @@ object ProviderNormalizer {
                     Genre.DANCE -> listOf("$lang dance", "$lang party")
                     Genre.ACOUSTIC -> listOf("$lang acoustic", "$lang melody")
                     Genre.PUNJABI -> listOf("punjabi", "diljit dosanjh", "karan aujla")
+                    Genre.HARYANVI -> listOf("haryanvi", "masoom sharma", "gulzaar chhaniwala", "haryanvi songs")
+                    Genre.DESI_FOLK -> listOf("$lang folk", "desi folk $lang", "$lang ragni")
                     else -> listOf(lang, "$lang hits")
                 }
             }
-            return concisePool[(page - 1).coerceAtLeast(0) % concisePool.size]
+            val safePool = filterQueryPool(concisePool, exclusionFilter, genre, lang, isColdStart, styleAffinities)
+            return safePool[(page - 1).coerceAtLeast(0) % safePool.size]
         }
 
-        if (lang.equals("Hindi", ignoreCase = true)) {
-            val pool = when (genre) {
+        val pool = if (lang.equals("Hindi", ignoreCase = true)) {
+            when (genre) {
                 null -> listOf(
                     "latest hindi trending top hits",
                     "bollywood top songs hits",
@@ -617,10 +890,14 @@ object ProviderNormalizer {
                     "latest punjabi trending songs",
                     "sidhu moose wala punjabi"
                 )
+                Genre.ENGLISH_POP -> listOf("top english pop hits", "billboard hot pop", "dua lipa taylor swift")
+                Genre.ROCK -> listOf("modern rock hits", "indian rock the local train", "coldplay imagine dragons")
+                Genre.RNB -> listOf("top rnb soul hits", "the weeknd sza", "bruno mars rnb")
+                Genre.HARYANVI -> listOf("haryanvi top hits", "masoom sharma haryanvi", "gulzaar chhaniwala songs")
+                Genre.DESI_FOLK -> listOf("coke studio folk india", "desi folk melodies", "punjabi haryanvi folk")
             }
-            return pool[(page - 1).coerceAtLeast(0) % pool.size]
         } else {
-            val pool = when (genre) {
+            when (genre) {
                 null -> listOf("$lang top trending hits", "latest $lang songs", "$lang indie pop acoustic", "$lang party dance hits")
                 Genre.BOLLYWOOD -> listOf("$lang top trending hits", "latest $lang songs", "$lang movie hits")
                 Genre.HIPHOP -> if (lang.equals("English", ignoreCase = true)) {
@@ -641,9 +918,69 @@ object ProviderNormalizer {
                 Genre.ACOUSTIC -> listOf("$lang acoustic unplugged", "$lang acoustic melodies", "peaceful $lang songs")
                 Genre.RETRO -> listOf("$lang retro classic hits", "$lang 90s golden hits", "evergreen $lang classics")
                 Genre.PUNJABI -> listOf("punjabi top hits", "diljit dosanjh punjabi songs", "karan aujla punjabi hits")
+                Genre.ENGLISH_POP -> listOf("english pop top hits", "billboard pop chart toppers", "modern pop essentials")
+                Genre.ROCK -> listOf("rock top hits", "alternative classic rock", "modern rock anthems")
+                Genre.RNB -> listOf("modern rnb soul hits", "chill rnb classics", "top rnb playlist")
+                Genre.HARYANVI -> listOf("latest haryanvi trending songs", "masoom sharma haryanvi hits", "gulzaar chhaniwala hits", "haryanvi dj hits")
+                Genre.DESI_FOLK -> listOf("$lang folk songs", "coke studio $lang folk", "traditional $lang folk melodies")
             }
-            return pool[(page - 1).coerceAtLeast(0) % pool.size]
         }
+        val safePool = filterQueryPool(pool, exclusionFilter, genre, lang, isColdStart, styleAffinities)
+        return safePool[(page - 1).coerceAtLeast(0) % safePool.size]
+    }
+
+    private fun filterQueryPool(
+        pool: List<String>,
+        exclusionFilter: DiscoveryExclusionFilter,
+        genre: Genre?,
+        lang: String,
+        isColdStart: Boolean,
+        styleAffinities: Map<TrackStyle, Int> = emptyMap()
+    ): List<String> {
+        val excludedArtists = exclusionFilter.allExcludedArtists.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        val excludedKeywords = exclusionFilter.blockedKeywords.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        val exhausted = exclusionFilter.exhaustedQueryTerms
+
+        val filtered = pool.filter { term ->
+            val lowerTerm = term.lowercase()
+            if (exhausted.any { it.equals(term, ignoreCase = true) }) return@filter false
+            if (excludedArtists.any { artist -> lowerTerm.contains(artist) }) return@filter false
+            if (excludedKeywords.any { kw -> lowerTerm.contains(kw) }) return@filter false
+            true
+        }
+        if (filtered.isNotEmpty()) {
+            if (isColdStart && filtered.size > 2) return filtered.take(3)
+            val topStyle = styleAffinities.maxByOrNull { it.value }?.takeIf { it.value >= 55 }?.key
+            if (topStyle != null) {
+                val styleKeywords = when (topStyle) {
+                    TrackStyle.ACOUSTIC_CHILL -> listOf("acoustic", "unplugged", "sufi", "peaceful", "melodies")
+                    TrackStyle.UPBEAT_DANCE -> listOf("dance", "party", "edm", "club", "upbeat")
+                    TrackStyle.HIPHOP_RAP -> listOf("rap", "hip hop", "trap", "underground")
+                    TrackStyle.INDIE_ALT -> listOf("indie", "alternative", "rock", "folk")
+                    TrackStyle.RETRO_CLASSIC -> listOf("retro", "classic", "90s", "golden")
+                    TrackStyle.ROMANTIC -> listOf("romantic", "love", "melodies")
+                }
+                return filtered.sortedByDescending { term ->
+                    val lower = term.lowercase()
+                    if (styleKeywords.any { lower.contains(it) }) 1 else 0
+                }
+            }
+            return filtered
+        }
+
+        // Fallback queries free of artist names when every preset artist term was blocked
+        val fallbackGenre = genre?.displayName ?: "top hits"
+        val cleanFallbacks = listOf(
+            "latest $lang $fallbackGenre songs",
+            "new $lang $fallbackGenre music",
+            "$lang top charts songs",
+            "popular $lang music hits"
+        ).filter { term ->
+            val lower = term.lowercase()
+            excludedKeywords.none { lower.contains(it) } &&
+                exhausted.none { it.equals(term, ignoreCase = true) }
+        }
+        return cleanFallbacks.ifEmpty { listOf("latest $lang music") }
     }
 
     fun generateGradientForTrack(genre: Genre, title: String, artist: String): List<Color> {

@@ -1,8 +1,11 @@
 ﻿package com.chandyou.tunelyx.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,19 +21,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,13 +46,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chandyou.tunelyx.data.UserPreferencesRepository
 import com.chandyou.tunelyx.model.Genre
 import com.chandyou.tunelyx.model.MusicProvider
+import com.chandyou.tunelyx.ui.components.appleOverscroll
+import com.chandyou.tunelyx.ui.theme.TunelyxIcons
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -56,20 +68,36 @@ fun PreferencesScreen(
     initialAppLanguage: String,
     initialGenres: Set<Genre>,
     initialMusicProvider: MusicProvider = MusicProvider.JIOSAAVN,
+    initialUsername: String = "",
+    onSaveUsername: (String) -> Unit = {},
     onComplete: (Set<String>, String, Set<Genre>, MusicProvider) -> Unit,
+    onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = TunelyxTheme.colors
 
-    var selectedSongLanguages by remember { mutableStateOf(initialSongLanguages) }
+    var username by remember(initialUsername) { mutableStateOf(initialUsername) }
+    var selectedSongLanguages by remember {
+        val allowed = UserPreferencesRepository.AVAILABLE_SONG_LANGUAGES.toSet()
+        val initial = initialSongLanguages.filter { it in allowed }.toSet().ifEmpty { setOf("Hindi", "English") }
+        mutableStateOf(initial)
+    }
     val selectedAppLanguage by remember { mutableStateOf(initialAppLanguage) }
-    var selectedGenres by remember { mutableStateOf(initialGenres) }
     var selectedMusicProvider by remember { mutableStateOf(initialMusicProvider) }
+    var selectedGenres by remember { mutableStateOf(initialGenres) }
+
+    val availableGenres = remember(selectedSongLanguages, selectedMusicProvider) {
+        selectedMusicProvider.supportedGenres(selectedSongLanguages)
+    }
+
+    val activeFill = if (colors.isDark) Color(0xFFF0F1EB) else Color(0xFF0F172A)
+    val activeInk = if (colors.isDark) Color(0xFF111312) else Color(0xFFF8FAFC)
+    val dividerColor = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.08f else 0.10f)
 
     val saveInteractionSource = remember { MutableInteractionSource() }
     val isSavePressed by saveInteractionSource.collectIsPressedAsState()
     val saveScale by animateFloatAsState(
-        targetValue = if (isSavePressed) 0.96f else 1f,
+        targetValue = if (isSavePressed) 0.97f else 1f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium
@@ -83,46 +111,111 @@ fun PreferencesScreen(
             .background(colors.bgBase)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .imePadding()
             .padding(horizontal = 20.dp)
+            .appleOverscroll()
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.Start
     ) {
+        Spacer(modifier = Modifier.height(24.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Preferences",
+                style = MaterialTheme.typography.headlineMedium,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary
+            )
+            if (onBack != null) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = TunelyxIcons.Close,
+                        contentDescription = "Close",
+                        tint = colors.textSecondary
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(26.dp))
+
+        Text(
+            text = "USERNAME",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = colors.textSecondary,
+            letterSpacing = 0.8.sp
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.cardBg)
+                .border(1.dp, colors.borderSubtle, RoundedCornerShape(12.dp))
+                .padding(horizontal = 14.dp, vertical = 13.dp)
+        ) {
+            BasicTextField(
+                value = username,
+                onValueChange = { if (it.length <= 32) username = it.replace("\n", "") },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.Medium
+                ),
+                cursorBrush = SolidColor(colors.accentGreen),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Words,
+                    imeAction = ImeAction.Done
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+        HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
         Spacer(modifier = Modifier.height(20.dp))
 
         Text(
-            text = "Discovery Preferences",
-            fontSize = 24.sp,
+            text = "SERVICE",
+            style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Bold,
-            color = colors.textPrimary,
-            letterSpacing = (-0.5).sp
-        )
-
-        Spacer(modifier = Modifier.height(22.dp))
-
-        // 1. Music Service Provider
-        Text(
-            text = "Service",
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.textSecondary
+            color = colors.textSecondary,
+            letterSpacing = 0.8.sp
         )
 
         Spacer(modifier = Modifier.height(10.dp))
 
         Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.cardBg)
+                .border(1.dp, colors.borderSubtle, RoundedCornerShape(14.dp))
+                .padding(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             MusicProvider.entries.chunked(2).forEach { rowProviders ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     rowProviders.forEach { provider ->
-                        val isSelected = provider == selectedMusicProvider
-                        ProviderOptionTile(
-                            provider = provider,
-                            isSelected = isSelected,
+                        ProviderSegment(
+                            label = provider.displayName,
+                            isSelected = provider == selectedMusicProvider,
+                            activeFill = activeFill,
+                            activeInk = activeInk,
                             onClick = { selectedMusicProvider = provider },
                             modifier = Modifier.weight(1f)
                         )
@@ -131,17 +224,19 @@ fun PreferencesScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(20.dp))
+        HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+        Spacer(modifier = Modifier.height(20.dp))
 
-        // 2. Music Languages (Indian Languages)
         Text(
-            text = "Languages",
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.textSecondary
+            text = "LANGUAGES",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = colors.textSecondary,
+            letterSpacing = 0.8.sp
         )
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -150,9 +245,11 @@ fun PreferencesScreen(
         ) {
             UserPreferencesRepository.AVAILABLE_SONG_LANGUAGES.forEach { lang ->
                 val isSelected = selectedSongLanguages.contains(lang)
-                LanguageChip(
+                MonochromeSelectableChip(
                     text = lang,
                     isSelected = isSelected,
+                    activeFill = activeFill,
+                    activeInk = activeInk,
                     onClick = {
                         selectedSongLanguages = if (isSelected) {
                             if (selectedSongLanguages.size > 1) selectedSongLanguages - lang else selectedSongLanguages
@@ -164,33 +261,45 @@ fun PreferencesScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(20.dp))
+        HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+        Spacer(modifier = Modifier.height(20.dp))
 
-        // 3. Favorite Genres
         Text(
-            text = "Genres",
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.textSecondary
+            text = "GENRES",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = colors.textSecondary,
+            letterSpacing = 0.8.sp
         )
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         FlowRow(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioLowBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Genre.entries.forEach { genre ->
+            availableGenres.forEach { genre ->
                 val isSelected = selectedGenres.contains(genre)
-                GenreSelectionChip(
-                    genre = genre,
+                MonochromeSelectableChip(
+                    text = genre.displayName,
                     isSelected = isSelected,
+                    activeFill = activeFill,
+                    activeInk = activeInk,
                     onClick = {
+                        val validCurrent = selectedGenres.filter { it in availableGenres }.toSet()
                         selectedGenres = if (isSelected) {
-                            if (selectedGenres.size > 1) selectedGenres - genre else selectedGenres
+                            if (validCurrent.size > 1) validCurrent - genre else validCurrent
                         } else {
-                            selectedGenres + genre
+                            validCurrent + genre
                         }
                     }
                 )
@@ -199,19 +308,23 @@ fun PreferencesScreen(
 
         Spacer(modifier = Modifier.height(32.dp))
 
-        // Save Button
         Button(
             onClick = {
-                onComplete(selectedSongLanguages, selectedAppLanguage, selectedGenres, selectedMusicProvider)
+                onSaveUsername(username)
+                val validGenres = selectedGenres.filter { it in availableGenres }.toSet()
+                val effectiveGenres = validGenres.ifEmpty {
+                    availableGenres.take(2).toSet().ifEmpty { setOf(Genre.BOLLYWOOD) }
+                }
+                onComplete(selectedSongLanguages, selectedAppLanguage, effectiveGenres, selectedMusicProvider)
             },
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
+                .height(50.dp)
                 .graphicsLayer {
                     scaleX = saveScale
                     scaleY = saveScale
                 },
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = colors.accentGreen,
                 contentColor = colors.onAccent
@@ -220,6 +333,7 @@ fun PreferencesScreen(
         ) {
             Text(
                 text = "Save Preferences",
+                style = MaterialTheme.typography.labelLarge,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
                 color = colors.onAccent
@@ -231,9 +345,11 @@ fun PreferencesScreen(
 }
 
 @Composable
-private fun ProviderOptionTile(
-    provider: MusicProvider,
+private fun ProviderSegment(
+    label: String,
     isSelected: Boolean,
+    activeFill: Color,
+    activeInk: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -241,12 +357,26 @@ private fun ProviderOptionTile(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.95f else 1f,
+        targetValue = when {
+            isPressed -> 0.95f
+            isSelected -> 1.015f
+            else -> 1f
+        },
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium
         ),
-        label = "providerScale"
+        label = "providerSegmentScale"
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (isSelected) activeFill else Color.Transparent,
+        animationSpec = tween(durationMillis = 190),
+        label = "providerBg"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (isSelected) activeInk else colors.textSecondary,
+        animationSpec = tween(durationMillis = 190),
+        label = "providerInk"
     )
 
     Box(
@@ -255,47 +385,63 @@ private fun ProviderOptionTile(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (isSelected) colors.bgSurfaceElevated else colors.bgSurface)
-            .border(
-                width = if (isSelected) 1.5.dp else 1.dp,
-                color = if (isSelected) colors.accentGreen else colors.borderSubtle,
-                shape = RoundedCornerShape(14.dp)
-            )
+            .clip(RoundedCornerShape(10.dp))
+            .background(bgColor)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick
             )
-            .padding(vertical = 14.dp, horizontal = 12.dp),
+            .padding(vertical = 10.dp, horizontal = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text = provider.displayName,
-            fontSize = 13.sp,
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-            color = if (isSelected) colors.accentGreen else colors.textPrimary,
+            color = textColor,
             maxLines = 1
         )
     }
 }
 
 @Composable
-private fun LanguageChip(
+private fun MonochromeSelectableChip(
     text: String,
     isSelected: Boolean,
+    activeFill: Color,
+    activeInk: Color,
     onClick: () -> Unit
 ) {
     val colors = TunelyxTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.93f else 1f,
+        targetValue = when {
+            isPressed -> 0.92f
+            isSelected -> 1.03f
+            else -> 1f
+        },
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium
         ),
-        label = "langScale"
+        label = "chipScale"
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (isSelected) activeFill else colors.cardBg,
+        animationSpec = tween(durationMillis = 180),
+        label = "chipBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected) activeFill else colors.borderSubtle,
+        animationSpec = tween(durationMillis = 180),
+        label = "chipBorder"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (isSelected) activeInk else colors.textSecondary,
+        animationSpec = tween(durationMillis = 180),
+        label = "chipInk"
     )
 
     Box(
@@ -305,10 +451,10 @@ private fun LanguageChip(
                 scaleY = scale
             }
             .clip(RoundedCornerShape(20.dp))
-            .background(if (isSelected) colors.accentGreen else colors.bgSurfaceElevated)
+            .background(bgColor)
             .border(
                 width = 1.dp,
-                color = if (isSelected) colors.accentGreen else colors.borderSubtle,
+                color = borderColor,
                 shape = RoundedCornerShape(20.dp)
             )
             .clickable(
@@ -319,86 +465,13 @@ private fun LanguageChip(
             .padding(horizontal = 14.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (isSelected) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = null,
-                    tint = colors.onAccent,
-                    modifier = Modifier.size(14.dp)
-                )
-            }
-            Text(
-                text = text,
-                fontSize = 12.sp,
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                color = if (isSelected) colors.onAccent else colors.textPrimary
-            )
-        }
-    }
-}
-
-@Composable
-private fun GenreSelectionChip(
-    genre: Genre,
-    isSelected: Boolean,
-    onClick: () -> Unit
-) {
-    val colors = TunelyxTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.93f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "genreScale"
-    )
-
-    val chipBg = if (isSelected) genre.baseColor.copy(alpha = 0.16f) else colors.bgSurfaceElevated
-    val chipBorder = if (isSelected) genre.baseColor else colors.borderSubtle
-
-    Box(
-        modifier = Modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(RoundedCornerShape(14.dp))
-            .background(chipBg)
-            .border(
-                width = if (isSelected) 1.5.dp else 1.dp,
-                color = chipBorder,
-                shape = RoundedCornerShape(14.dp)
-            )
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(genre.baseColor)
-            )
-            Text(
-                text = genre.displayName,
-                fontSize = 12.sp,
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                color = if (isSelected) colors.textPrimary else colors.textSecondary
-            )
-        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            fontSize = 12.5.sp,
+            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+            color = textColor,
+            maxLines = 1
+        )
     }
 }
