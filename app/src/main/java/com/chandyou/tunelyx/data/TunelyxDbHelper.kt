@@ -129,15 +129,20 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
 
     // --- Saved Tracks Operations ---
 
+    @Synchronized
     fun insertOrUpdateSavedTrack(track: Track) {
-        writableDatabase.insertWithOnConflict(
-            TABLE_SAVED_TRACKS,
-            null,
-            savedTrackToContentValues(track),
-            SQLiteDatabase.CONFLICT_REPLACE
-        )
+        try {
+            writableDatabase.insertWithOnConflict(
+                TABLE_SAVED_TRACKS,
+                null,
+                savedTrackToContentValues(track),
+                SQLiteDatabase.CONFLICT_REPLACE
+            )
+        } catch (_: Exception) {
+        }
     }
 
+    @Synchronized
     fun insertSavedTracks(tracks: List<Track>) {
         if (tracks.isEmpty()) return
         val db = writableDatabase
@@ -152,11 +157,13 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
                 )
             }
             db.setTransactionSuccessful()
+        } catch (_: Exception) {
         } finally {
-            db.endTransaction()
+            runCatching { db.endTransaction() }
         }
     }
 
+    @Synchronized
     fun replaceAllSavedTracks(tracks: List<Track>) {
         val db = writableDatabase
         db.beginTransaction()
@@ -171,65 +178,60 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
                 )
             }
             db.setTransactionSuccessful()
+        } catch (_: Exception) {
         } finally {
-            db.endTransaction()
+            runCatching { db.endTransaction() }
         }
     }
 
+    @Synchronized
     fun deleteSavedTrack(trackId: String) {
-        writableDatabase.delete(TABLE_SAVED_TRACKS, "$COL_ID = ?", arrayOf(trackId))
-    }
-
-    fun deleteSavedTracksByIds(trackIds: Collection<String>) {
-        if (trackIds.isEmpty()) return
-        val db = writableDatabase
-        db.beginTransaction()
         try {
-            trackIds.chunked(400).forEach { chunk ->
-                val placeholders = chunk.joinToString(",") { "?" }
-                db.delete(TABLE_SAVED_TRACKS, "$COL_ID IN ($placeholders)", chunk.toTypedArray())
-            }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
+            writableDatabase.delete(TABLE_SAVED_TRACKS, "$COL_ID = ?", arrayOf(trackId))
+        } catch (_: Exception) {
         }
     }
 
+    @Synchronized
     fun getAllSavedTracks(): List<Track> {
         val list = mutableListOf<Track>()
-        val db = readableDatabase
-        val cursor = db.query(
-            TABLE_SAVED_TRACKS,
-            null,
-            null,
-            null,
-            null,
-            null,
-            "$COL_SAVED_AT DESC"
-        )
-        cursor.use {
-            while (it.moveToNext()) {
-                list.add(cursorToTrack(it, includeSavedAt = true))
+        try {
+            val db = readableDatabase
+            val cursor = db.query(
+                TABLE_SAVED_TRACKS,
+                null,
+                null,
+                null,
+                null,
+                null,
+                "$COL_SAVED_AT DESC"
+            )
+            cursor.use {
+                while (it.moveToNext()) {
+                    list.add(cursorToTrack(it, includeSavedAt = true))
+                }
             }
+        } catch (_: Exception) {
         }
         return list
     }
 
-    fun clearSavedTracks() {
-        writableDatabase.delete(TABLE_SAVED_TRACKS, null, null)
-    }
-
     // --- Swipe History Operations ---
 
+    @Synchronized
     fun insertOrUpdateHistory(record: HistoryRecord) {
-        writableDatabase.insertWithOnConflict(
-            TABLE_HISTORY,
-            null,
-            historyRecordToContentValues(record),
-            SQLiteDatabase.CONFLICT_REPLACE
-        )
+        try {
+            writableDatabase.insertWithOnConflict(
+                TABLE_HISTORY,
+                null,
+                historyRecordToContentValues(record),
+                SQLiteDatabase.CONFLICT_REPLACE
+            )
+        } catch (_: Exception) {
+        }
     }
 
+    @Synchronized
     fun insertHistoryMap(historyMap: Map<String, HistoryRecord>) {
         if (historyMap.isEmpty()) return
         val db = writableDatabase
@@ -244,11 +246,13 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
                 )
             }
             db.setTransactionSuccessful()
+        } catch (_: Exception) {
         } finally {
-            db.endTransaction()
+            runCatching { db.endTransaction() }
         }
     }
 
+    @Synchronized
     fun replaceAllHistory(historyMap: Map<String, HistoryRecord>) {
         val db = writableDatabase
         db.beginTransaction()
@@ -263,83 +267,94 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
                 )
             }
             db.setTransactionSuccessful()
+        } catch (_: Exception) {
         } finally {
-            db.endTransaction()
+            runCatching { db.endTransaction() }
         }
     }
 
+    @Synchronized
     fun deleteHistoryRecord(trackId: String) {
-        writableDatabase.delete(TABLE_HISTORY, "$COL_HIST_TRACK_ID = ?", arrayOf(trackId))
+        try {
+            writableDatabase.delete(TABLE_HISTORY, "$COL_HIST_TRACK_ID = ?", arrayOf(trackId))
+        } catch (_: Exception) {
+        }
     }
 
+    @Synchronized
     fun getAllHistory(): Map<String, HistoryRecord> {
         val map = mutableMapOf<String, HistoryRecord>()
-        val db = readableDatabase
-        val cursor = db.query(
-            TABLE_HISTORY,
-            null,
-            null,
-            null,
-            null,
-            null,
-            "$COL_HIST_TIMESTAMP DESC"
-        )
-        cursor.use {
-            while (it.moveToNext()) {
-                val trackId = it.getString(it.getColumnIndexOrThrow(COL_HIST_TRACK_ID))
-                val actionName = it.getString(it.getColumnIndexOrThrow(COL_HIST_ACTION))
-                val action = when (actionName) {
-                    "LIKE_SPOTIFY" -> SwipeDirection.LIKE
-                    else -> runCatching { SwipeDirection.valueOf(actionName) }.getOrNull()
-                } ?: continue
-                val timestamp = it.getLong(it.getColumnIndexOrThrow(COL_HIST_TIMESTAMP))
-                val providerName = it.getString(it.getColumnIndexOrThrow(COL_HIST_PROVIDER))
-                val provider = runCatching { MusicProvider.valueOf(providerName) }.getOrDefault(MusicProvider.JIOSAAVN)
-                val title = it.getString(it.getColumnIndexOrThrow(COL_HIST_TITLE)).orEmpty()
-                val artist = it.getString(it.getColumnIndexOrThrow(COL_HIST_ARTIST)).orEmpty()
-                val genreName = it.getString(it.getColumnIndexOrThrow(COL_HIST_GENRE)).orEmpty()
-                val genre = runCatching { Genre.valueOf(genreName) }.getOrDefault(Genre.BOLLYWOOD)
-                val artworkUrl = it.getString(it.getColumnIndexOrThrow(COL_HIST_ARTWORK_URL))
-                val previewUrl = it.getString(it.getColumnIndexOrThrow(COL_HIST_PREVIEW_URL))
-                val album = it.getString(it.getColumnIndexOrThrow(COL_HIST_ALBUM))
-                val language = it.getString(it.getColumnIndexOrThrow(COL_HIST_LANGUAGE))
+        try {
+            val db = readableDatabase
+            val cursor = db.query(
+                TABLE_HISTORY,
+                null,
+                null,
+                null,
+                null,
+                null,
+                "$COL_HIST_TIMESTAMP DESC"
+            )
+            cursor.use {
+                while (it.moveToNext()) {
+                    val trackId = it.getString(it.getColumnIndexOrThrow(COL_HIST_TRACK_ID))
+                    val actionName = it.getString(it.getColumnIndexOrThrow(COL_HIST_ACTION))
+                    val action = when (actionName) {
+                        "LIKE_SPOTIFY" -> SwipeDirection.LIKE
+                        else -> runCatching { SwipeDirection.valueOf(actionName) }.getOrNull()
+                    } ?: continue
+                    val timestamp = it.getLong(it.getColumnIndexOrThrow(COL_HIST_TIMESTAMP))
+                    val providerName = it.getString(it.getColumnIndexOrThrow(COL_HIST_PROVIDER))
+                    val provider = runCatching { MusicProvider.valueOf(providerName) }.getOrDefault(MusicProvider.JIOSAAVN)
+                    val title = it.getString(it.getColumnIndexOrThrow(COL_HIST_TITLE)).orEmpty()
+                    val artist = it.getString(it.getColumnIndexOrThrow(COL_HIST_ARTIST)).orEmpty()
+                    val genreName = it.getString(it.getColumnIndexOrThrow(COL_HIST_GENRE)).orEmpty()
+                    val genre = runCatching { Genre.valueOf(genreName) }.getOrDefault(Genre.BOLLYWOOD)
+                    val artworkUrl = it.getString(it.getColumnIndexOrThrow(COL_HIST_ARTWORK_URL))
+                    val previewUrl = it.getString(it.getColumnIndexOrThrow(COL_HIST_PREVIEW_URL))
+                    val album = it.getString(it.getColumnIndexOrThrow(COL_HIST_ALBUM))
+                    val language = it.getString(it.getColumnIndexOrThrow(COL_HIST_LANGUAGE))
 
-                map[trackId] = HistoryRecord(
-                    trackId = trackId,
-                    action = action,
-                    timestamp = timestamp,
-                    provider = provider,
-                    title = title,
-                    artist = artist,
-                    genre = genre,
-                    artworkUrl = artworkUrl,
-                    previewUrl = previewUrl,
-                    album = album,
-                    language = language
-                )
+                    map[trackId] = HistoryRecord(
+                        trackId = trackId,
+                        action = action,
+                        timestamp = timestamp,
+                        provider = provider,
+                        title = title,
+                        artist = artist,
+                        genre = genre,
+                        artworkUrl = artworkUrl,
+                        previewUrl = previewUrl,
+                        album = album,
+                        language = language
+                    )
+                }
             }
+        } catch (_: Exception) {
         }
         return map
     }
 
+    @Synchronized
     fun clearHistory() {
-        writableDatabase.delete(TABLE_HISTORY, null, null)
+        try {
+            writableDatabase.delete(TABLE_HISTORY, null, null)
+        } catch (_: Exception) {
+        }
     }
 
+    @Synchronized
     fun clearHistoryByAction(action: SwipeDirection) {
-        writableDatabase.delete(TABLE_HISTORY, "$COL_HIST_ACTION = ?", arrayOf(action.name))
-    }
-
-    fun clearHistoryByActions(actions: List<SwipeDirection>) {
-        if (actions.isEmpty()) return
-        val placeholders = actions.joinToString(",") { "?" }
-        val args = actions.map { it.name }.toTypedArray()
-        writableDatabase.delete(TABLE_HISTORY, "$COL_HIST_ACTION IN ($placeholders)", args)
+        try {
+            writableDatabase.delete(TABLE_HISTORY, "$COL_HIST_ACTION = ?", arrayOf(action.name))
+        } catch (_: Exception) {
+        }
     }
 
     /**
      * Atomically clears history for [action] and removes matching saved tracks in one SQLite transaction.
      */
+    @Synchronized
     fun clearSavedTracksAndHistoryForAction(action: SwipeDirection, extraTrackIds: Collection<String> = emptyList()) {
         val db = writableDatabase
         db.beginTransaction()
@@ -356,11 +371,13 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
             }
             db.delete(TABLE_HISTORY, "$COL_HIST_ACTION = ?", arrayOf(action.name))
             db.setTransactionSuccessful()
+        } catch (_: Exception) {
         } finally {
-            db.endTransaction()
+            runCatching { db.endTransaction() }
         }
     }
 
+    @Synchronized
     fun clearAllUserTables() {
         val db = writableDatabase
         db.beginTransaction()
@@ -369,13 +386,15 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
             db.delete(TABLE_SAVED_TRACKS, null, null)
             db.delete(TABLE_CACHED_DECK, null, null)
             db.setTransactionSuccessful()
+        } catch (_: Exception) {
         } finally {
-            db.endTransaction()
+            runCatching { db.endTransaction() }
         }
     }
 
     // --- Persistent Discover Deck Cache ---
 
+    @Synchronized
     fun saveCachedDeck(moodName: String, tracks: List<Track>) {
         val db = writableDatabase
         db.beginTransaction()
@@ -402,33 +421,42 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
                 db.insertWithOnConflict(TABLE_CACHED_DECK, null, values, SQLiteDatabase.CONFLICT_REPLACE)
             }
             db.setTransactionSuccessful()
+        } catch (_: Exception) {
         } finally {
-            db.endTransaction()
+            runCatching { db.endTransaction() }
         }
     }
 
+    @Synchronized
     fun getCachedDeck(moodName: String): List<Track> {
         val list = mutableListOf<Track>()
-        val db = readableDatabase
-        val cursor = db.query(
-            TABLE_CACHED_DECK,
-            null,
-            "$COL_CACHE_MOOD = ?",
-            arrayOf(moodName),
-            null,
-            null,
-            "$COL_CACHE_POSITION ASC"
-        )
-        cursor.use {
-            while (it.moveToNext()) {
-                list.add(cursorToTrack(it, includeSavedAt = false))
+        try {
+            val db = readableDatabase
+            val cursor = db.query(
+                TABLE_CACHED_DECK,
+                null,
+                "$COL_CACHE_MOOD = ?",
+                arrayOf(moodName),
+                null,
+                null,
+                "$COL_CACHE_POSITION ASC"
+            )
+            cursor.use {
+                while (it.moveToNext()) {
+                    list.add(cursorToTrack(it, includeSavedAt = false))
+                }
             }
+        } catch (_: Exception) {
         }
         return list
     }
 
+    @Synchronized
     fun clearCachedDeck() {
-        writableDatabase.delete(TABLE_CACHED_DECK, null, null)
+        try {
+            writableDatabase.delete(TABLE_CACHED_DECK, null, null)
+        } catch (_: Exception) {
+        }
     }
 
     private fun savedTrackToContentValues(track: Track): ContentValues = ContentValues().apply {

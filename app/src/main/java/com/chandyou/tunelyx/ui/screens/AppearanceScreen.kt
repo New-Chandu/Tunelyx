@@ -28,8 +28,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -40,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,6 +47,7 @@ import com.chandyou.tunelyx.ui.components.appleOverscroll
 import com.chandyou.tunelyx.ui.theme.TunelyxIcons
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
 import com.chandyou.tunelyx.viewmodel.DiscoverViewModel
+import com.chandyou.tunelyx.viewmodel.TunelyxHapticStyle
 
 @Composable
 fun AppearanceScreen(
@@ -61,6 +61,7 @@ fun AppearanceScreen(
     val isImmersiveMode by viewModel.isImmersiveMode.collectAsState()
     val isImmersiveDockEnabled by viewModel.isImmersiveDockEnabled.collectAsState()
     val isDockShowLabelsEnabled by viewModel.isDockShowLabelsEnabled.collectAsState()
+    val view = LocalView.current
 
     val dividerColor = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.08f else 0.10f)
 
@@ -108,37 +109,50 @@ fun AppearanceScreen(
         ) {
             Spacer(modifier = Modifier.height(10.dp))
 
-        Spacer(modifier = Modifier.height(18.dp))
-
-        // 1. Dark Theme
+        // 1. Theme Mode (matching segmented style of Appearance controls)
+        Text(
+            text = "THEME",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = colors.textSecondary,
+            letterSpacing = 0.8.sp
+        )
+        Spacer(modifier = Modifier.height(10.dp))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { viewModel.setDarkTheme(!isDarkTheme) }
-                .padding(vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .height(40.dp)
+                .clip(CircleShape)
+                .background(colors.bgSurfaceElevated)
+                .border(0.8.dp, colors.borderSubtle, CircleShape)
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Text(
-                text = "Dark Theme",
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
-                color = colors.textPrimary
+            AppearanceSegmentButton(
+                text = "Dark",
+                isSelected = isDarkTheme,
+                onClick = {
+                    if (!isDarkTheme) {
+                        viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                        viewModel.setDarkTheme(true)
+                    }
+                },
+                modifier = Modifier.weight(1f)
             )
-            Switch(
-                checked = isDarkTheme,
-                onCheckedChange = { viewModel.setDarkTheme(it) },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = colors.onAccent,
-                    checkedTrackColor = colors.accentGreen,
-                    checkedBorderColor = colors.accentGreen,
-                    uncheckedThumbColor = colors.textSecondary,
-                    uncheckedTrackColor = colors.bgBase,
-                    uncheckedBorderColor = colors.borderFocus
-                )
+            AppearanceSegmentButton(
+                text = "Light",
+                isSelected = !isDarkTheme,
+                onClick = {
+                    if (isDarkTheme) {
+                        viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                        viewModel.setDarkTheme(false)
+                    }
+                },
+                modifier = Modifier.weight(1f)
             )
         }
 
+        Spacer(modifier = Modifier.height(16.dp))
         HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
         Spacer(modifier = Modifier.height(16.dp))
 
@@ -163,13 +177,19 @@ fun AppearanceScreen(
             AppearanceSegmentButton(
                 text = "Dock",
                 isSelected = isImmersiveDockEnabled,
-                onClick = { viewModel.setImmersiveDockEnabled(true) },
+                onClick = {
+                    viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                    viewModel.setImmersiveDockEnabled(true)
+                },
                 modifier = Modifier.weight(1f)
             )
             AppearanceSegmentButton(
                 text = "Bar",
                 isSelected = !isImmersiveDockEnabled,
-                onClick = { viewModel.setImmersiveDockEnabled(false) },
+                onClick = {
+                    viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                    viewModel.setImmersiveDockEnabled(false)
+                },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -199,13 +219,19 @@ fun AppearanceScreen(
             AppearanceSegmentButton(
                 text = "Immersive",
                 isSelected = isImmersiveMode,
-                onClick = { viewModel.setCardMode(true) },
+                onClick = {
+                    viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                    viewModel.setCardMode(true)
+                },
                 modifier = Modifier.weight(1f)
             )
             AppearanceSegmentButton(
                 text = "Minimalist",
                 isSelected = !isImmersiveMode,
-                onClick = { viewModel.setCardMode(false) },
+                onClick = {
+                    viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                    viewModel.setCardMode(false)
+                },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -263,7 +289,10 @@ fun AppearanceScreen(
                         .clickable(
                             interactionSource = interaction,
                             indication = null
-                        ) { viewModel.setAccentPreset(preset) },
+                        ) {
+                            viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                            viewModel.setAccentPreset(preset)
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
@@ -319,13 +348,19 @@ fun AppearanceScreen(
             AppearanceSegmentButton(
                 text = "Title & Icon",
                 isSelected = isDockShowLabelsEnabled,
-                onClick = { viewModel.setDockShowLabelsEnabled(true) },
+                onClick = {
+                    viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                    viewModel.setDockShowLabelsEnabled(true)
+                },
                 modifier = Modifier.weight(1f)
             )
             AppearanceSegmentButton(
                 text = "Icon Only",
                 isSelected = !isDockShowLabelsEnabled,
-                onClick = { viewModel.setDockShowLabelsEnabled(false) },
+                onClick = {
+                    viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                    viewModel.setDockShowLabelsEnabled(false)
+                },
                 modifier = Modifier.weight(1f)
             )
         }

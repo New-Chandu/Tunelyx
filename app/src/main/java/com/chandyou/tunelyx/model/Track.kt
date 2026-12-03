@@ -63,14 +63,7 @@ data class ListenContext(
 
 enum class HapticIntensity(val displayName: String, val level: Int) {
     LITE("Lite", 1),
-    NORMAL("Normal", 2);
-
-    companion object {
-        fun fromLevel(level: Int): HapticIntensity = when (level) {
-            1 -> LITE
-            else -> NORMAL
-        }
-    }
+    NORMAL("Normal", 2)
 }
 
 enum class PreloadMode(val displayName: String) {

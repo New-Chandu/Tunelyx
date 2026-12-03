@@ -73,6 +73,23 @@ object TunelyxIcons {
         }
     }
 
+    val ArrowUp: ImageVector by lazy {
+        filledIcon("Tunelyx.ArrowUp") {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2.1f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 19f)
+                verticalLineTo(5f)
+                moveTo(6f, 11f)
+                lineTo(12f, 5f)
+                lineTo(18f, 11f)
+            }
+        }
+    }
+
     val Close: ImageVector by lazy {
         filledIcon("Tunelyx.Close") {
             path(
@@ -494,24 +511,6 @@ object TunelyxIcons {
         }
     }
 
-    val Person: ImageVector by lazy {
-        filledIcon("Tunelyx.Person") {
-            path(
-                stroke = SolidColor(Color.Black),
-                strokeLineWidth = 1.9f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round
-            ) {
-                moveTo(12f, 11f)
-                arcToRelative(3.6f, 3.6f, 0f, true, true, 0f, -7.2f)
-                arcToRelative(3.6f, 3.6f, 0f, true, true, 0f, 7.2f)
-                moveTo(4.5f, 20f)
-                curveToRelative(0.6f, -3.6f, 3.6f, -5.5f, 7.5f, -5.5f)
-                curveToRelative(3.9f, 0f, 6.9f, 1.9f, 7.5f, 5.5f)
-            }
-        }
-    }
-
     val Discord: ImageVector by lazy {
         filledIcon("Tunelyx.Discord") {
             path(
@@ -584,6 +583,31 @@ object TunelyxIcons {
                 close()
                 moveTo(13.2f, 7.2f)
                 lineTo(16.8f, 10.8f)
+            }
+        }
+    }
+
+    val Translate: ImageVector by lazy {
+        filledIcon("Tunelyx.Translate") {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.85f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(4f, 6.5f)
+                horizontalLineTo(12.5f)
+                moveTo(8.2f, 4f)
+                verticalLineTo(6.5f)
+                moveTo(10.8f, 6.5f)
+                curveToRelative(-0.7f, 2.9f, -2.5f, 5.2f, -5.3f, 6.7f)
+                moveTo(6.5f, 8.6f)
+                curveToRelative(1.1f, 1.8f, 2.7f, 3.2f, 4.6f, 4.1f)
+                moveTo(13.2f, 19.5f)
+                lineTo(16.5f, 11.2f)
+                lineTo(19.8f, 19.5f)
+                moveTo(14.3f, 17f)
+                horizontalLineTo(18.7f)
             }
         }
     }

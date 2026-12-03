@@ -416,8 +416,139 @@ object ProviderNormalizer {
         "coldplay", "maroon 5", "imagine dragons", "chainsmokers", "rihanna", "beyonce",
         "eminem", "kanye", "travis scott", "kendrick", "cardi b", "charlie puth", "adele",
         "sam smith", "calvin harris", "david guetta", "marshmello", "martin garrix", "alan walker",
-        "bebe rexha", "camila cabello", "olivia rodrigo", "sabrina carpenter", "chappell roan"
+        "bebe rexha", "camila cabello", "olivia rodrigo", "sabrina carpenter", "chappell roan",
+        "lady gaga", "katy perry", "harry styles", "miley cyrus", "sia", "halsey", "zayn",
+        "one direction", "lana del rey", "onerepublic", "linkin park", "arctic monkeys",
+        "tame impala", "lewis capaldi", "james arthur", "shawn", "doja cat", "sza",
+        "frank ocean", "future", "metro boomin", "21 savage", "j. cole", "j cole",
+        "nicki minaj", "megan thee stallion", "khalid", "lauv", "conan gray", "tate mcrae",
+        "gracie abrams", "benson boone", "teddy swims", "hozier", "noah kahan", "john legend",
+        "michael jackson", "elton john", "queen", "beatles", "nirvana", "green day",
+        "fall out boy", "panic! at the disco", "twenty one pilots", "paramore", "ac/dc",
+        "metallica", "radiohead", "oasis", "ellie goulding", "ava max", "anne-marie",
+        "zara larsson", "charli xcx", "troye sivan", "kehlani", "summer walker",
+        "chris brown", "usher", "ne-yo", "pitbull", "flo rida", "akon", "jason derulo",
+        "enrique iglesias", "shakira", "jennifer lopez", "macklemore", "central cee",
+        "dave", "stormzy", "burna boy", "rema", "tems", "tyla", "bts", "blackpink",
+        "jung kook", "jimin", "stray kids", "newjeans", "kygo", "avicii", "zedd", "tiesto",
+        "skrillex", "diplo", "major lazer", "dj snake", "clean bandit", "alesso"
     )
+
+    private val INDIAN_ARTIST_TOKENS = listOf(
+        "arijit", "pritam", "shreya ghoshal", "neha kakkar", "badshah", "honey singh",
+        "yo yo", "divine", "seedhe maut", "raftaar", "krsna", "mc stan", "emiway", "king",
+        "anuv jain", "prateek kuhad", "local train", "ritviz", "mitraz", "zaeden",
+        "atif aslam", "rahat fateh", "nusrat fateh", "kumar sanu", "alka yagnik",
+        "udit narayan", "kishore kumar", "lata mangeshkar", "asha bhosle", "mohammed rafi",
+        "sonu nigam", "shaan", "kk", "mohit chauhan", "javed ali", "ankit tiwari",
+        "darshan raval", "jubin nautiyal", "arman malik", "amaal mallik", "vishal mishra",
+        "sachet tandon", "parampara", "b praak", "jaani", "vishal-shekhar", "vishal dadlani",
+        "shekhar ravjiani", "mithoon", "salim-sulaiman", "shankar-ehsaan-loy", "a.r. rahman",
+        "ar rahman", "amit trivedi", "sachin-jigar", "tanishk bagchi", "sunidhi chauhan",
+        "monali thakur", "tulsi kumar", "asees kaur", "jasleen royal", "jonita gandhi",
+        "shilpa rao", "palak muchhal", "dhvani bhanushali", "guru randhawa", "hardy sandhu",
+        "harrdy sandhu", "diljit", "karan aujla", "sidhu moose", "ap dhillon", "shubh",
+        "gurinder gill", "talwiinder", "hasan raheem", "kaifi khalil", "ali sethi",
+        "shae gill", "abhijeet", "himesh reshammiya", "mika singh", "daler mehndi",
+        "sukhwinder", "kailash kher", "rekha bhardwaj", "lucky ali", "papon",
+        "anirudh", "devi sri prasad", "ilayaraja", "sid sriram", "vijay prakash",
+        "masoom sharma", "gulzaar chhaniwala", "sapna choudhary", "mc square", "paradox",
+        "ikky", "chandra brar", "navaan sandhu", "prem dhillon", "nanku", "karun"
+    )
+
+    private val HINDI_HARYANVI_PUNJABI_LEXICON = listOf(
+        "ishq", "pyar", "pyaar", "mohabbat", "zindagi", "khuda", "rabba", "naina",
+        "aashiqui", "channa", "bulleya", "sajna", "raanjhana", "maahi", "kesariya",
+        "raabta", "subhanallah", "khairiyat", "humsafar", "shiddat", "humdard", "kahani",
+        "saathiya", "deewana", "deewani", "mastani", "sanam", "bewafa", "judaai", "judai",
+        "yaariyan", "yaar", "yaari", "dost", "mehboob", "nazrein", "aankhon", "aankhein",
+        "baarish", "mausam", "sapna", "sapne", "khwab", "khwaab", "dilbar", "dhadkan",
+        "dard", "intezaar", "ehsaas", "fanna", "fanaa", "guzaarish", "harjaai", "jannat",
+        "kaafirana", "kalank", "kun", "faya", "lambiyaan", "maula", "muskurane", "nadaan",
+        "o re", "piya", "qaafirana", "rabta", "sajda", "sham", "subah", "tauba", "tadap",
+        "ummeed", "vaaste", "wafa", "zara", "chaleya", "kamleya", "jhoome", "besharam",
+        "tere", "tera", "teri", "mere", "mera", "meri", "tum", "tumhare", "tumhari",
+        "hum", "hume", "humne", "humko", "tujhe", "tujhse", "tujhko", "mujhe", "mujhse",
+        "dil", "jaan", "jaane", "kyun", "kya", "kaise", "kahan", "kabhi", "hamesha",
+        "bina", "saath", "pehle", "aaj", "kal", "raat", "chand", "taare", "yaadon",
+        "yaad", "bhula", "rooth", "mana", "leja", "aaja", "chale", "nacho", "gori",
+        "mundeya", "kudi", "patola", "laung", "gawacha", "brown munde", "bollywood",
+        "hindi", "punjabi", "haryanvi", "desi", "sufi", "ghazal", "qawwali"
+    )
+
+    private val ENGLISH_STRUCTURE_TOKENS = setOf(
+        "the", "you", "your", "yours", "we", "our", "she", "her", "his", "they", "them",
+        "their", "that", "this", "these", "those", "with", "from", "about", "into",
+        "never", "always", "don't", "dont", "can't", "cant", "won't", "wont", "didn't",
+        "doesn't", "i'm", "im", "you're", "youre", "we're", "they're", "i've", "i'll",
+        "what", "when", "where", "why", "because", "before", "after", "without", "through",
+        "under", "again", "tonight", "yesterday", "forever", "everything", "nothing",
+        "someone", "anyone", "everybody", "somebody", "myself", "yourself", "between",
+        "while", "until", "would", "could", "should", "might", "gonna", "wanna", "gotta"
+    )
+
+    private val ENGLISH_CONTENT_TOKENS = setOf(
+        "love", "like", "know", "feel", "want", "need", "miss", "just", "time", "back",
+        "life", "eyes", "tears", "mind", "soul", "heart", "world", "night", "girl", "boy",
+        "woman", "man", "crazy", "little", "only", "still", "away", "down", "out", "all",
+        "one", "two", "good", "bad", "beautiful", "happy", "lonely", "sorry", "goodbye",
+        "stay", "die", "smile", "kiss", "dance", "fire", "rain", "stars", "sky", "light",
+        "lights", "dark", "shadow", "dream", "dreams", "memory", "memories", "broken",
+        "angel", "devil", "heaven", "hell", "cold", "warm", "home", "road", "run",
+        "running", "falling", "fall", "hold", "wait", "waiting", "say", "said", "tell",
+        "look", "see", "saw", "come", "going", "gone", "leave", "leaving", "lost", "found"
+    )
+
+    fun hasIndianScriptOrArtistHint(
+        title: String,
+        artist: String,
+        album: String,
+        extraMeta: String = ""
+    ): Boolean {
+        val combined = "$title $artist $album $extraMeta"
+        for (ch in combined) {
+            when (ch.code) {
+                in 0x0600..0x06FF, // Urdu Perso-Arabic
+                in 0x0900..0x0D7F -> return true // Indic scripts (Devanagari, Gurmukhi, Tamil, Telugu, etc.)
+            }
+        }
+        val lowerArtist = artist.lowercase()
+        if (INDIAN_ARTIST_TOKENS.any { lowerArtist.contains(it) }) return true
+
+        val lowerWords = combined.lowercase()
+            .replace(Regex("""[^\p{L}\p{N}'\s]"""), " ")
+            .split(Regex("""\s+"""))
+            .filter { it.isNotEmpty() }
+            .toSet()
+        return HINDI_HARYANVI_PUNJABI_LEXICON.any { lowerWords.contains(it) } ||
+            listOf("arijit", "pritam", "bollywood", "hindi", "punjabi", "haryanvi", "coke studio", "t-series", "zee music")
+                .any { combined.lowercase().contains(it) }
+    }
+
+    fun looksLikeEnglishTrack(
+        title: String,
+        artist: String,
+        album: String,
+        genreMeta: String = ""
+    ): Boolean {
+        if (hasIndianScriptOrArtistHint(title, artist, album, genreMeta)) return false
+
+        val lowerArtist = artist.lowercase()
+        if (WESTERN_ARTIST_TOKENS.any { lowerArtist.contains(it) }) return true
+
+        val words = "$title $album"
+            .lowercase()
+            .replace(Regex("""[^a-z'\s]"""), " ")
+            .split(Regex("""\s+"""))
+            .filter { it.isNotEmpty() }
+        if (words.isEmpty()) return false
+
+        val structureHits = words.count { ENGLISH_STRUCTURE_TOKENS.contains(it) }
+        val contentHits = words.count { ENGLISH_CONTENT_TOKENS.contains(it) }
+        return structureHits >= 2 ||
+            (structureHits >= 1 && contentHits >= 1) ||
+            contentHits >= 2
+    }
 
     private val FOREIGN_NON_INDIAN_GENRES = listOf(
         "k-pop", "j-pop", "anime", "country", "reggaeton", "musica mexicana",
@@ -520,7 +651,7 @@ object ProviderNormalizer {
                 return false
             }
             val detected = detectTrackLanguage(explicitLanguage, title, artist, album, genreMeta, fallbackCountry = fallbackCountry)
-            if (detected.equals("English", ignoreCase = true)) {
+            if (detected.equals("English", ignoreCase = true) || looksLikeEnglishTrack(title, artist, album, genreMeta)) {
                 return false
             }
         }
@@ -531,6 +662,11 @@ object ProviderNormalizer {
         if (!explicitLanguage.isNullOrBlank()) {
             val cleanExplicit = explicitLanguage.trim()
             if (!userWantsEnglish && cleanExplicit.equals("english", ignoreCase = true)) return false
+            if (!userWantsEnglish && looksLikeEnglishTrack(title, artist, album, genreMeta) &&
+                !hasIndianScriptOrArtistHint(title, artist, album, genreMeta)
+            ) {
+                return false
+            }
             return targetLanguages.any { it.equals(cleanExplicit, ignoreCase = true) }
         }
 
@@ -542,7 +678,7 @@ object ProviderNormalizer {
                 return false
             }
             val detected = detectTrackLanguage(null, title, artist, album, genreMeta, fallbackCountry = fallbackCountry)
-            if (detected.equals("English", ignoreCase = true)) {
+            if (detected.equals("English", ignoreCase = true) || looksLikeEnglishTrack(title, artist, album, genreMeta)) {
                 return false
             }
         }
@@ -610,7 +746,8 @@ object ProviderNormalizer {
             lower.contains("gujarati") || lower.contains("garba") -> "Gujarati"
             lower.contains("kannada") || lower.contains("sandalwood") -> "Kannada"
             lower.contains("malayalam") || lower.contains("mollywood") -> "Malayalam"
-            hasIndianScriptHint -> "Hindi"
+            hasIndianScriptHint || hasIndianScriptOrArtistHint(title, artist, album, extraMeta) -> "Hindi"
+            looksLikeEnglishTrack(title, artist, album, extraMeta) -> "English"
             fallbackCountry.equals("US", ignoreCase = true) ||
                 (!fallbackCountry.equals("IN", ignoreCase = true) &&
                     listOf("billboard", "edm", "trap", "hip-hop", "r&b", "dance", "electronic", "house", "pop", "rock")
@@ -702,7 +839,7 @@ object ProviderNormalizer {
     }
 
     private val LOW_QUALITY_OR_MIX_REGEX = Regex(
-        """(?i)\b(best\s*of|top\s*\d+|best\s*songs|famous\s*songs|jukebox|audio\s*jukebox|all\s*songs|mashup|mega\s*mix|non\s*-?\s*stop|collection|greatest\s*hits|full\s*album|slowed|reverb|8d\s*audio|nightcore|sped\s*up|bass\s*boosted|dj\s*mix|dj\s*remix|party\s*mix|party\s*hits|party\s*songs|club\s*mix|type\s*beat|ringtone|lofi\s*flip|ai\s*cover|ai\s*generated|ai\s*version|suno|udio|karaoke\s*version|instrumental\s*mix)\b"""
+        """(?i)\b(best\s*of|top\s*\d+|best\s*songs|famous\s*songs|jukebox|audio\s*jukebox|all\s*songs|mashup|mega\s*mix|non\s*-?\s*stop|collection|greatest\s*hits|full\s*album|slowed|reverb|8d\s*audio|nightcore|sped\s*up|bass\s*boosted|dj\s*mix|dj\s*remix|party\s*mix|party\s*hits|party\s*songs|club\s*mix|type\s*beat|ringtone|lofi\s*flip|ai\s*cover|ai\s*generated|ai\s*version|suno|udio|karaoke\s*version|instrumental\s*mix|interview|podcast|podcast\s*clip|q\s*&\s*a|talk\s*show|monologue|dialogue|audiobook|commentary|reaction|explained|making\s*of|behind\s*the\s*scenes|teaser|trailer|full\s*video|lyrical\s*video|status\s*video|audio\s*story|stand\s*-?\s*up|promo|episode)\b"""
     )
     private val MASHUP_CROSS_JOIN_REGEX = Regex("""(?i)\S+\s+(?:x|×|vs\.?)\s+\S+""")
 
@@ -719,6 +856,48 @@ object ProviderNormalizer {
         if (MASHUP_CROSS_JOIN_REGEX.containsMatchIn(title)) return true
         if (artist.isNotBlank() && LOW_QUALITY_OR_MIX_REGEX.containsMatchIn(artist)) return true
         return false
+    }
+
+    /**
+     * Verifies a candidate track from another provider genuinely represents the same song
+     * before reusing its preview stream or square cover artwork.
+     */
+    fun isMatchingTrackCandidate(
+        targetTitle: String,
+        targetArtist: String,
+        candidate: Track
+    ): Boolean {
+        if (isLowQualityOrMixTrack(candidate.title, candidate.artist, candidate.album.orEmpty(), candidate.durationSeconds)) {
+            return false
+        }
+        val normTarget = com.chandyou.tunelyx.model.normalizeTitle(targetTitle)
+        val normCand = com.chandyou.tunelyx.model.normalizeTitle(candidate.title)
+        if (normTarget.isEmpty() || normCand.isEmpty()) return false
+
+        val titleMatches = normTarget == normCand ||
+            (normTarget.length >= 4 && normCand.contains(normTarget)) ||
+            (normCand.length >= 4 && normTarget.contains(normCand))
+        if (!titleMatches) {
+            val targetTokens = normTarget.split(" ").filter { it.length >= 2 }.toSet()
+            val candTokens = normCand.split(" ").filter { it.length >= 2 }.toSet()
+            if (targetTokens.isEmpty() || candTokens.isEmpty()) return false
+            val overlap = targetTokens.intersect(candTokens).size.toFloat() /
+                maxOf(targetTokens.size, candTokens.size).toFloat()
+            if (overlap < 0.7f) return false
+        }
+
+        val targetArtists = com.chandyou.tunelyx.model.splitArtistNames(targetArtist, targetTitle)
+            .map { it.trim().lowercase() }
+            .filter { it.length >= 2 && it != "various artists" }
+        if (targetArtists.isEmpty()) return normTarget == normCand
+
+        val candArtists = candidate.displayArtists().map { it.trim().lowercase() } +
+            listOf(candidate.artist.lowercase())
+        return targetArtists.any { tArtist ->
+            candArtists.any { cArtist ->
+                cArtist.contains(tArtist) || tArtist.contains(cArtist)
+            }
+        }
     }
 
     fun filterTracksByExclusion(
@@ -785,7 +964,7 @@ object ProviderNormalizer {
         if (concise) {
             val concisePool = if (lang.equals("Hindi", ignoreCase = true)) {
                 when (genre) {
-                    null -> listOf("bollywood", "arijit singh", "hindi", "pritam", "punjabi", "indie hindi")
+                    null -> listOf("arijit singh", "pritam", "shreya ghoshal", "atif aslam", "bollywood", "anuv jain")
                     Genre.BOLLYWOOD -> listOf("bollywood", "arijit singh", "pritam", "shreya ghoshal", "hindi film", "hindi movie songs")
                     Genre.HIPHOP -> listOf("hindi rap", "divine", "krsna", "raftaar", "badshah", "emiway")
                     Genre.INDIE -> listOf("anuv jain", "prateek kuhad", "local train", "ritviz", "indie hindi")
@@ -801,7 +980,7 @@ object ProviderNormalizer {
                 }
             } else if (lang.equals("English", ignoreCase = true)) {
                 when (genre) {
-                    null -> listOf("top hits", "pop hits", "weekend", "billboard")
+                    null -> listOf("pop music", "ed sheeran", "the weeknd", "dua lipa")
                     Genre.ENGLISH_POP -> listOf("pop hits", "taylor swift", "dua lipa", "billie eilish", "sabrina carpenter")
                     Genre.ROCK -> listOf("rock hits", "alternative rock", "coldplay", "imagine dragons", "linkin park")
                     Genre.RNB -> listOf("rnb soul", "the weeknd", "bruno mars", "sza", "frank ocean")
@@ -831,12 +1010,12 @@ object ProviderNormalizer {
         val pool = if (lang.equals("Hindi", ignoreCase = true)) {
             when (genre) {
                 null -> listOf(
-                    "latest hindi trending top hits",
-                    "bollywood top songs hits",
-                    "indian indie pop hindi hits",
-                    "punjabi hindi top trending",
-                    "bollywood romantic acoustic sufi",
-                    "hindi party dance hits",
+                    "new hindi songs bollywood",
+                    "arijit singh romantic hindi songs",
+                    "pritam bollywood hindi songs",
+                    "indian indie hindi acoustic",
+                    "hindi party dance songs",
+                    "shreya ghoshal bollywood songs",
                     "desi hip hop hindi rap"
                 )
                 Genre.BOLLYWOOD -> listOf(

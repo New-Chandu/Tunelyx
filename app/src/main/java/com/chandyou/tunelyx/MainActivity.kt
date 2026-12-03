@@ -1,7 +1,6 @@
 ﻿package com.chandyou.tunelyx
 
 import android.os.Bundle
-import android.view.HapticFeedbackConstants
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
@@ -10,6 +9,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -77,8 +79,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
+import com.chandyou.tunelyx.model.HapticIntensity
 import com.chandyou.tunelyx.model.SwipeDirection
 import com.chandyou.tunelyx.model.Track
+import com.chandyou.tunelyx.ui.screens.discover.PlayingSongPopupOverlay
 import com.chandyou.tunelyx.ui.animations.GearSettingsButton
 import com.chandyou.tunelyx.ui.animations.LikePlayPauseMode
 import com.chandyou.tunelyx.ui.animations.MorphLikePlayPauseButton
@@ -87,6 +91,7 @@ import com.chandyou.tunelyx.ui.components.DiscoveryActionButtonRow
 import com.chandyou.tunelyx.ui.components.FloatingBottomNav
 import com.chandyou.tunelyx.ui.components.ImmersiveDock
 import com.chandyou.tunelyx.ui.components.MainTab
+import com.chandyou.tunelyx.ui.components.triggerControlHaptic
 import com.chandyou.tunelyx.ui.screens.AboutScreen
 import com.chandyou.tunelyx.ui.screens.AppearanceScreen
 import com.chandyou.tunelyx.ui.screens.DiscordScreen
@@ -100,6 +105,7 @@ import com.chandyou.tunelyx.ui.screens.YouScreen
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
 import com.chandyou.tunelyx.viewmodel.ActiveSubScreen
 import com.chandyou.tunelyx.viewmodel.DiscoverViewModel
+import com.chandyou.tunelyx.viewmodel.TunelyxHapticStyle
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.roundToInt
@@ -186,6 +192,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun MainAppScaffold(viewModel: DiscoverViewModel) {
     val colors = TunelyxTheme.colors
@@ -195,6 +202,7 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
     val activeSubScreen by viewModel.activeSubScreen.collectAsState()
     val canUndoSwipe by viewModel.canUndoSwipe.collectAsState()
     val isHapticEnabled by viewModel.isHapticEnabled.collectAsState()
+    val hapticIntensity by viewModel.hapticIntensity.collectAsState()
     val audioCacheUsageBytes by viewModel.audioCacheUsageBytes.collectAsState()
     val showBootGreeting by viewModel.showBootGreeting.collectAsState()
     val bootGreetingText by viewModel.bootGreetingText.collectAsState()
@@ -224,11 +232,15 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
 
     val isImmersiveDockEnabled by viewModel.isImmersiveDockEnabled.collectAsState()
     val isDockShowLabelsEnabled by viewModel.isDockShowLabelsEnabled.collectAsState()
+    val isAutoScrollEnabled by viewModel.isAutoAdvanceEnabled.collectAsState()
     val activeDeck by viewModel.activeDeck.collectAsState()
     val currentIndex by viewModel.currentIndex.collectAsState()
     val discoverTrack = activeDeck.getOrNull(currentIndex)
     val playingTrack by viewModel.audioEngine.currentTrack.collectAsState()
+    val inAppSaved by viewModel.inAppSaved.collectAsState()
+    val historyRecords by viewModel.history.collectAsState()
     val activeDockTrack = playingTrack ?: discoverTrack
+    var showPlayingSongPopup by remember { mutableStateOf(false) }
 
     val navEasing = remember { CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
     val showSettingsLayer = activeSubScreen != ActiveSubScreen.NONE
@@ -295,7 +307,10 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
+        val rootSharedScope = this
+
+        Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             modifier = Modifier
                 .fillMaxSize()
@@ -372,6 +387,7 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
                         GearSettingsButton(
                             onClick = {
                                 if (activeSubScreen == ActiveSubScreen.NONE) {
+                                    viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
                                     viewModel.openSettings()
                                 }
                             },
@@ -388,13 +404,7 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
                     Box(modifier = Modifier.weight(1f)) {
                         when (currentTab) {
                             MainTab.DISCOVER -> DiscoverDeckScreen(viewModel = viewModel)
-                            MainTab.LIBRARY -> LibraryScreen(
-                                viewModel = viewModel,
-                                onSeedRadio = { track ->
-                                    viewModel.seedDiscoverFromTrack(track)
-                                    currentTab = MainTab.DISCOVER
-                                }
-                            )
+                            MainTab.LIBRARY -> LibraryScreen(viewModel = viewModel)
                             MainTab.YOU -> YouScreen(viewModel = viewModel)
                         }
                     }
@@ -404,6 +414,9 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
                     ImmersiveDock(
                         currentTab = currentTab,
                         onTabSelected = { newTab ->
+                            if (newTab != currentTab) {
+                                viewModel.performHaptic(view, TunelyxHapticStyle.TICK)
+                            }
                             if (newTab == MainTab.DISCOVER) {
                                 if (discoverTrack != null && playingTrack?.id == discoverTrack.id) {
                                     if (!isPlaying) viewModel.audioEngine.resume()
@@ -423,6 +436,11 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
                         dragIntensityFlow = viewModel.deckDragIntensity,
                         canUndo = canUndoSwipe,
                         isHapticEnabled = isHapticEnabled,
+                        hapticIntensity = hapticIntensity,
+                        sharedTransitionScope = rootSharedScope,
+                        isPopupOpen = showPlayingSongPopup,
+                        isAutoScrollEnabled = isAutoScrollEnabled,
+                        onToggleAutoScroll = { viewModel.setAutoAdvanceEnabled(!isAutoScrollEnabled) },
                         onActionUndo = { viewModel.undoLastSwipe() },
                         onActionDislike = { viewModel.requestProgrammaticSwipe(SwipeDirection.DISLIKE) },
                         onActionSkip = { viewModel.requestProgrammaticSwipe(SwipeDirection.SKIP_NEUTRAL) },
@@ -430,6 +448,12 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
                         onActionLike = { viewModel.requestProgrammaticSwipe(SwipeDirection.LIKE) },
                         onMiniPlayerTogglePlayPause = {
                             if (isPlaying) viewModel.audioEngine.pause() else viewModel.audioEngine.resume()
+                        },
+                        onMiniPlayerMetaClick = {
+                            if (activeDockTrack != null) {
+                                viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                                showPlayingSongPopup = true
+                            }
                         },
                         showLabels = isDockShowLabelsEnabled,
                         modifier = Modifier
@@ -463,6 +487,11 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
                             dragDirectionFlow = viewModel.deckDragDirection,
                             dragIntensityFlow = viewModel.deckDragIntensity,
                             isHapticEnabled = isHapticEnabled,
+                            hapticIntensity = hapticIntensity,
+                            sharedTransitionScope = rootSharedScope,
+                            isPopupOpen = showPlayingSongPopup,
+                            isAutoScrollEnabled = isAutoScrollEnabled,
+                            onToggleAutoScroll = { viewModel.setAutoAdvanceEnabled(!isAutoScrollEnabled) },
                             onActionUndo = { viewModel.undoLastSwipe() },
                             onActionDislike = { viewModel.requestProgrammaticSwipe(SwipeDirection.DISLIKE) },
                             onActionSkip = { viewModel.requestProgrammaticSwipe(SwipeDirection.SKIP_NEUTRAL) },
@@ -471,12 +500,22 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
                             onMiniPlayerTogglePlayPause = {
                                 if (isPlaying) viewModel.audioEngine.pause() else viewModel.audioEngine.resume()
                             },
+                            onMiniPlayerMetaClick = {
+                                val barTrack = if (currentTab == MainTab.DISCOVER) discoverTrack else activeDockTrack
+                                if (barTrack != null) {
+                                    viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                                    showPlayingSongPopup = true
+                                }
+                            },
                             modifier = Modifier.padding(bottom = barNavBottomPadding)
                         )
                         FloatingBottomNav(
                             currentTab = currentTab,
                             showLabels = isDockShowLabelsEnabled,
                             onTabSelected = { newTab ->
+                                if (newTab != currentTab) {
+                                    viewModel.performHaptic(view, TunelyxHapticStyle.TICK)
+                                }
                                 if (newTab == MainTab.DISCOVER) {
                                     if (discoverTrack != null && playingTrack?.id != discoverTrack.id) {
                                         viewModel.audioEngine.stop()
@@ -606,9 +645,42 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
                 }
             }
         }
+
+        val popupTrack = playingTrack ?: activeDockTrack
+        val histAction = popupTrack?.let { historyRecords[it.id]?.action }
+        val canRemoveFromPopup = popupTrack != null && (
+            inAppSaved.any { it.id == popupTrack.id } ||
+                histAction == SwipeDirection.LIKE ||
+                histAction == SwipeDirection.BOOKMARK_INAPP ||
+                histAction == SwipeDirection.SKIP_NEUTRAL ||
+                histAction == SwipeDirection.DISLIKE
+            )
+        PlayingSongPopupOverlay(
+            visible = showPlayingSongPopup && popupTrack != null,
+            track = popupTrack,
+            viewModel = viewModel,
+            canRemoveFromLibrary = canRemoveFromPopup,
+            sharedTransitionScope = rootSharedScope,
+            onSeedRadio = { seedTrack ->
+                showPlayingSongPopup = false
+                viewModel.seedDiscoverFromTrack(seedTrack)
+                currentTab = MainTab.DISCOVER
+            },
+            onRemoveFromLibrary = { targetTrack ->
+                when (historyRecords[targetTrack.id]?.action) {
+                    SwipeDirection.SKIP_NEUTRAL -> viewModel.rediscoverTrack(targetTrack.id)
+                    SwipeDirection.DISLIKE -> viewModel.unbanTrack(targetTrack.id)
+                    else -> viewModel.removeTrackFromLibrary(targetTrack)
+                }
+                showPlayingSongPopup = false
+            },
+            onDismiss = { showPlayingSongPopup = false }
+        )
+        }
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun BarNavigationControl(
     currentTab: MainTab,
@@ -618,12 +690,18 @@ private fun BarNavigationControl(
     dragDirectionFlow: StateFlow<SwipeDirection?>,
     dragIntensityFlow: StateFlow<Float>,
     isHapticEnabled: Boolean,
+    hapticIntensity: HapticIntensity = HapticIntensity.LITE,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    isPopupOpen: Boolean = false,
+    isAutoScrollEnabled: Boolean = false,
+    onToggleAutoScroll: (() -> Unit)? = null,
     onActionUndo: () -> Unit,
     onActionDislike: () -> Unit,
     onActionSkip: () -> Unit,
     onActionBookmark: () -> Unit,
     onActionLike: () -> Unit,
     onMiniPlayerTogglePlayPause: () -> Unit,
+    onMiniPlayerMetaClick: () -> Unit = onMiniPlayerTogglePlayPause,
     modifier: Modifier = Modifier
 ) {
     val colors = TunelyxTheme.colors
@@ -677,6 +755,9 @@ private fun BarNavigationControl(
                         dragIntensityFlow = dragIntensityFlow,
                         canUndo = canUndo,
                         isHapticEnabled = isHapticEnabled,
+                        hapticIntensity = hapticIntensity,
+                        isAutoScrollEnabled = isAutoScrollEnabled,
+                        onToggleAutoScroll = onToggleAutoScroll,
                         outerAlpha = outerAlpha,
                         outerScale = outerScale,
                         onActionUndo = onActionUndo,
@@ -702,18 +783,38 @@ private fun BarNavigationControl(
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
-                                onClick = onMiniPlayerTogglePlayPause
+                                onClick = onMiniPlayerMetaClick
                             )
                     ) {
-                        AsyncImage(
-                            model = activeTrack.artworkUrl,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(colors.bgSurfaceElevated)
-                        )
+                        Box(modifier = Modifier.size(38.dp)) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = !isPopupOpen,
+                                enter = fadeIn(tween(150)),
+                                exit = fadeOut(tween(120)),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                val artAnimScope = this
+                                val artModifier = if (sharedTransitionScope != null) {
+                                    with(sharedTransitionScope) {
+                                        Modifier.sharedElement(
+                                            sharedContentState = rememberSharedContentState(key = "mini_player_art_${activeTrack.id}"),
+                                            animatedVisibilityScope = artAnimScope
+                                        )
+                                    }
+                                } else Modifier
+
+                                AsyncImage(
+                                    model = activeTrack.artworkUrl,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .then(artModifier)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(colors.bgSurfaceElevated)
+                                )
+                            }
+                        }
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(verticalArrangement = Arrangement.Center) {
                             Text(
@@ -740,6 +841,7 @@ private fun BarNavigationControl(
                     morphProgress = morphProgress,
                     isPlaying = isPlaying,
                     isHapticEnabled = isHapticEnabled,
+                    hapticIntensity = hapticIntensity,
                     dragDirectionFlow = dragDirectionFlow,
                     dragIntensityFlow = dragIntensityFlow,
                     onActionLike = onActionLike,
@@ -758,6 +860,9 @@ private fun BarDiscoverActionOverlay(
     dragIntensityFlow: StateFlow<Float>,
     canUndo: Boolean,
     isHapticEnabled: Boolean,
+    hapticIntensity: HapticIntensity = HapticIntensity.LITE,
+    isAutoScrollEnabled: Boolean = false,
+    onToggleAutoScroll: (() -> Unit)? = null,
     outerAlpha: Float,
     outerScale: Float,
     onActionUndo: () -> Unit,
@@ -775,12 +880,15 @@ private fun BarDiscoverActionOverlay(
         dragIntensity = dragIntensity,
         canUndo = canUndo,
         isHapticEnabled = isHapticEnabled,
+        hapticIntensity = hapticIntensity,
         showCenterButton = false,
         outerButtonsAlpha = outerAlpha,
         outerButtonsScale = outerScale,
         centerButtonSizeDp = 44,
         secondaryButtonSizeDp = 38,
         undoButtonSizeDp = 38,
+        isAutoScrollEnabled = isAutoScrollEnabled,
+        onToggleAutoScroll = onToggleAutoScroll,
         onActionUndo = onActionUndo,
         onActionDislike = onActionDislike,
         onActionSkip = onActionSkip,
@@ -795,10 +903,12 @@ private fun BarSharedPrimaryButton(
     morphProgress: Float,
     isPlaying: Boolean,
     isHapticEnabled: Boolean,
+    hapticIntensity: HapticIntensity = HapticIntensity.LITE,
     dragDirectionFlow: StateFlow<SwipeDirection?>,
     dragIntensityFlow: StateFlow<Float>,
     onActionLike: () -> Unit,
     onMiniPlayerTogglePlayPause: () -> Unit,
+    onMiniPlayerMetaClick: () -> Unit = onMiniPlayerTogglePlayPause,
     modifier: Modifier = Modifier
 ) {
     val colors = TunelyxTheme.colors
@@ -857,14 +967,10 @@ private fun BarSharedPrimaryButton(
             isLiked = isLikeDragActive,
             onClick = {
                 if (isPlayerMode) {
-                    if (isHapticEnabled) {
-                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    }
+                    triggerControlHaptic(view, isHapticEnabled, hapticIntensity, TunelyxHapticStyle.CLICK)
                     onMiniPlayerTogglePlayPause()
                 } else if (activeTrack != null) {
-                    if (isHapticEnabled) {
-                        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                    }
+                    triggerControlHaptic(view, isHapticEnabled, hapticIntensity, TunelyxHapticStyle.CONFIRM)
                     onActionLike()
                 }
             },

@@ -103,6 +103,7 @@ internal fun TactileActionContainer(
     touchSize: Dp,
     reducedMotion: Boolean,
     modifier: Modifier = Modifier,
+    enableClickable: Boolean = true,
     content: @Composable BoxScope.(pressScale: Float) -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -135,12 +136,18 @@ internal fun TactileActionContainer(
                     semanticsSelected = selected
                 }
             }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                enabled = enabled,
-                role = if (selected != null) Role.Tab else Role.Button,
-                onClick = onClick
+            .then(
+                if (enableClickable) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        enabled = enabled,
+                        role = if (selected != null) Role.Tab else Role.Button,
+                        onClick = onClick
+                    )
+                } else {
+                    Modifier
+                }
             )
             .graphicsLayer { clip = false }
     ) {

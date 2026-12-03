@@ -16,6 +16,12 @@ import com.chandyou.tunelyx.ui.theme.AccentColorPreset
 import org.json.JSONArray
 import org.json.JSONObject
 
+enum class LyricsTranslateTarget(val displayName: String, val languageCode: String) {
+    HINGLISH("Hinglish", "hinglish"),
+    HINDI("Hindi", "hi"),
+    ENGLISH("English", "en")
+}
+
 interface UserPreferencesProvider {
     val filterRemix: Boolean
     val filterAcoustic: Boolean
@@ -53,6 +59,8 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
         private const val KEY_LANGUAGE_AFFINITIES = "key_language_affinities"
         private const val KEY_STYLE_AFFINITIES = "key_style_affinities"
         private const val KEY_AUTO_UPDATE_CHECK = "key_auto_update_check"
+        private const val KEY_PREFERRED_EXTERNAL_PLAYER = "key_preferred_external_player"
+        private const val KEY_LYRICS_TRANSLATE_TARGET = "key_lyrics_translate_target"
         private const val KEY_USER_NAME = "key_user_name"
         private const val KEY_DISCORD_RPC_ENABLED = "key_discord_rpc_enabled"
         private const val KEY_DISCORD_SHOW_SONG = "key_discord_show_song"
@@ -64,6 +72,7 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
         private const val KEY_DISCORD_SHOW_COVER = "key_discord_show_cover"
         private const val KEY_DISCORD_APP_ID = "key_discord_app_id"
         private const val KEY_GENRE_TRENDS_EXPANDED = "key_genre_trends_expanded"
+        private const val KEY_TOTAL_RUNTIME_SECONDS = "key_total_runtime_seconds"
 
         // Legacy SharedPreferences keys for one-time SQLite migration
         private const val LEGACY_KEY_HISTORY = "key_swipe_history"
@@ -246,6 +255,24 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
         get() = prefs.getBoolean(KEY_AUTO_UPDATE_CHECK, true)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_UPDATE_CHECK, value).apply()
 
+    var preferredExternalPlayerPackage: String?
+        get() = prefs.getString(KEY_PREFERRED_EXTERNAL_PLAYER, null)?.takeIf { it.isNotBlank() }
+        set(value) {
+            if (value.isNullOrBlank()) {
+                prefs.edit().remove(KEY_PREFERRED_EXTERNAL_PLAYER).apply()
+            } else {
+                prefs.edit().putString(KEY_PREFERRED_EXTERNAL_PLAYER, value).apply()
+            }
+        }
+
+    var lyricsTranslateTarget: LyricsTranslateTarget
+        get() {
+            val saved = prefs.getString(KEY_LYRICS_TRANSLATE_TARGET, LyricsTranslateTarget.HINGLISH.name)
+            return runCatching { LyricsTranslateTarget.valueOf(saved ?: LyricsTranslateTarget.HINGLISH.name) }
+                .getOrDefault(LyricsTranslateTarget.HINGLISH)
+        }
+        set(value) = prefs.edit().putString(KEY_LYRICS_TRANSLATE_TARGET, value.name).apply()
+
     var preloadMode: PreloadMode
         get() {
             val name = prefs.getString("key_preload_mode", PreloadMode.ALWAYS.name)
@@ -327,6 +354,10 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
         get() = prefs.getInt(KEY_TOTAL_SWIPES, 0)
         set(value) = prefs.edit().putInt(KEY_TOTAL_SWIPES, value).apply()
 
+    var totalRuntimeSeconds: Long
+        get() = prefs.getLong(KEY_TOTAL_RUNTIME_SECONDS, 0L).coerceAtLeast(0L)
+        set(value) = prefs.edit().putLong(KEY_TOTAL_RUNTIME_SECONDS, value.coerceAtLeast(0L)).apply()
+
     override var filterRemix: Boolean
         get() = prefs.getBoolean("key_filter_remix", false)
         set(value) = prefs.edit().putBoolean("key_filter_remix", value).apply()
@@ -397,10 +428,6 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
 
     fun removeSavedTrack(trackId: String) {
         dbHelper.deleteSavedTrack(trackId)
-    }
-
-    fun removeSavedTracksByIds(trackIds: Collection<String>) {
-        dbHelper.deleteSavedTracksByIds(trackIds)
     }
 
     fun recordHistory(record: HistoryRecord) {

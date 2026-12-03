@@ -13,6 +13,7 @@ import com.chandyou.tunelyx.model.Track
 import com.chandyou.tunelyx.model.TrackStyle
 import com.chandyou.tunelyx.model.extractPrimaryArtist
 import com.chandyou.tunelyx.model.normalizeTrackKey
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -21,8 +22,10 @@ import kotlin.random.Random
 class RecommendationEngine(
     private val prefs: UserPreferencesProvider
 ) {
-    // In-memory active affinity states initialized from persistence
-    private val artistAffinities = prefs.savedArtistAffinities.toMutableMap()
+    private val affinityLock = Any()
+
+    // Thread-safe active affinity maps so Main-thread swipe updates never race background scoring
+    private val artistAffinities = ConcurrentHashMap<String, ArtistAffinity>(prefs.savedArtistAffinities)
 
     companion object {
         private val REMIX_VERSION_REGEX = Regex(
@@ -46,46 +49,54 @@ class RecommendationEngine(
         private const val FOURTEEN_DAYS_MS = 14L * DAY_MS
     }
 
-    private val languageAffinities = prefs.savedLanguageAffinities.toMutableMap()
-    private val styleAffinities = prefs.savedStyleAffinities.toMutableMap()
+    private val languageAffinities = ConcurrentHashMap<String, Int>(prefs.savedLanguageAffinities)
+    private val styleAffinities = ConcurrentHashMap<TrackStyle, Int>(prefs.savedStyleAffinities)
 
-    fun getLanguageAffinitiesSnapshot(): Map<String, Int> = languageAffinities.toMap()
+    fun getLanguageAffinitiesSnapshot(): Map<String, Int> = synchronized(affinityLock) {
+        HashMap(languageAffinities)
+    }
 
-    fun getStyleAffinitiesSnapshot(): Map<TrackStyle, Int> = styleAffinities.toMap()
+    fun getStyleAffinitiesSnapshot(): Map<TrackStyle, Int> = synchronized(affinityLock) {
+        HashMap(styleAffinities)
+    }
 
-    fun snapshotArtistsForTrack(track: Track): Map<String, ArtistAffinity?> {
-        return track.displayArtists().associate { artistName ->
+    fun snapshotArtistsForTrack(track: Track): Map<String, ArtistAffinity?> = synchronized(affinityLock) {
+        track.displayArtists().associate { artistName ->
             val key = findArtistKey(artistName)
             key to artistAffinities[key]
         }
     }
 
-    fun snapshotStylesForTrack(track: Track): Map<TrackStyle, Int?> {
-        return ProviderNormalizer.inferTrackStyles(track).associateWith { style -> styleAffinities[style] }
+    fun snapshotStylesForTrack(track: Track): Map<TrackStyle, Int?> = synchronized(affinityLock) {
+        ProviderNormalizer.inferTrackStyles(track).associateWith { style -> styleAffinities[style] }
     }
 
-    fun snapshotLanguageForTrack(track: Track): Pair<String, Int?>? {
-        val lang = resolveTrackLanguage(track) ?: return null
+    fun snapshotLanguageForTrack(track: Track): Pair<String, Int?>? = synchronized(affinityLock) {
+        val lang = resolveTrackLanguage(track) ?: return@synchronized null
         val key = findLanguageKey(lang)
-        return key to languageAffinities[key]
+        key to languageAffinities[key]
     }
 
     fun reloadArtistAffinities() {
-        artistAffinities.clear()
-        artistAffinities.putAll(prefs.savedArtistAffinities)
-        languageAffinities.clear()
-        languageAffinities.putAll(prefs.savedLanguageAffinities)
-        styleAffinities.clear()
-        styleAffinities.putAll(prefs.savedStyleAffinities)
+        synchronized(affinityLock) {
+            artistAffinities.clear()
+            artistAffinities.putAll(prefs.savedArtistAffinities)
+            languageAffinities.clear()
+            languageAffinities.putAll(prefs.savedLanguageAffinities)
+            styleAffinities.clear()
+            styleAffinities.putAll(prefs.savedStyleAffinities)
+        }
     }
 
     fun clearArtistAffinities() {
-        artistAffinities.clear()
-        languageAffinities.clear()
-        styleAffinities.clear()
-        prefs.savedArtistAffinities = emptyMap()
-        prefs.savedLanguageAffinities = emptyMap()
-        prefs.savedStyleAffinities = emptyMap()
+        synchronized(affinityLock) {
+            artistAffinities.clear()
+            languageAffinities.clear()
+            styleAffinities.clear()
+            prefs.savedArtistAffinities = emptyMap()
+            prefs.savedLanguageAffinities = emptyMap()
+            prefs.savedStyleAffinities = emptyMap()
+        }
     }
 
     private fun findArtistKey(rawArtist: String): String {
@@ -177,6 +188,11 @@ class RecommendationEngine(
             ?: ProviderNormalizer.detectTrackLanguage(null, track.title, track.artist, track.album.orEmpty())
 
         if (selectedLanguages.isNotEmpty()) {
+            if (!userWantsEnglish &&
+                ProviderNormalizer.looksLikeEnglishTrack(track.title, track.artist, track.album.orEmpty(), track.genre.displayName)
+            ) {
+                return false
+            }
             if (resolvedLang != null) {
                 if (selectedLanguages.none { it.equals(resolvedLang, ignoreCase = true) }) {
                     return false
@@ -229,7 +245,8 @@ class RecommendationEngine(
         val trackStyles = ProviderNormalizer.inferTrackStyles(track)
         val langKey = resolveTrackLanguage(track)?.let { findLanguageKey(it) }
 
-        when (direction) {
+        synchronized(affinityLock) {
+            when (direction) {
             SwipeDirection.LIKE -> {
                 artists.forEachIndexed { idx, artistName ->
                     val creditWeight = if (idx == 0) 1.0 else 0.55
@@ -334,11 +351,12 @@ class RecommendationEngine(
                     }
                 }
             }
-        }
+            }
 
-        prefs.savedArtistAffinities = artistAffinities
-        prefs.savedLanguageAffinities = languageAffinities
-        prefs.savedStyleAffinities = styleAffinities
+            prefs.savedArtistAffinities = HashMap(artistAffinities)
+            prefs.savedLanguageAffinities = HashMap(languageAffinities)
+            prefs.savedStyleAffinities = HashMap(styleAffinities)
+        }
     }
 
     /**
@@ -349,28 +367,30 @@ class RecommendationEngine(
         currentAffinityMap: MutableMap<Genre, Int>
     ) {
         val now = System.currentTimeMillis()
-        track.displayArtists().forEachIndexed { idx, artistName ->
-            val weight = if (idx == 0) 1.0 else 0.55
-            val artistKey = findArtistKey(artistName)
-            val currentArtist = artistAffinities[artistKey] ?: ArtistAffinity(artistName = artistKey)
-            artistAffinities[artistKey] = currentArtist.copy(
-                score = (currentArtist.score + 0.04 * weight).coerceAtMost(1.0),
-                lastInteractionTime = now,
-                isSuppressed = false
-            )
+        synchronized(affinityLock) {
+            track.displayArtists().forEachIndexed { idx, artistName ->
+                val weight = if (idx == 0) 1.0 else 0.55
+                val artistKey = findArtistKey(artistName)
+                val currentArtist = artistAffinities[artistKey] ?: ArtistAffinity(artistName = artistKey)
+                artistAffinities[artistKey] = currentArtist.copy(
+                    score = (currentArtist.score + 0.04 * weight).coerceAtMost(1.0),
+                    lastInteractionTime = now,
+                    isSuppressed = false
+                )
+            }
+            val curGenre = currentAffinityMap[track.genre] ?: 40
+            currentAffinityMap[track.genre] = (curGenre + 2).coerceAtMost(95)
+            ProviderNormalizer.inferTrackStyles(track).forEach { style ->
+                styleAffinities[style] = ((styleAffinities[style] ?: 50) + 2).coerceIn(10, 95)
+            }
+            resolveTrackLanguage(track)?.let { lang ->
+                val key = findLanguageKey(lang)
+                languageAffinities[key] = ((languageAffinities[key] ?: 50) + 2).coerceIn(10, 95)
+            }
+            prefs.savedArtistAffinities = HashMap(artistAffinities)
+            prefs.savedLanguageAffinities = HashMap(languageAffinities)
+            prefs.savedStyleAffinities = HashMap(styleAffinities)
         }
-        val curGenre = currentAffinityMap[track.genre] ?: 40
-        currentAffinityMap[track.genre] = (curGenre + 2).coerceAtMost(95)
-        ProviderNormalizer.inferTrackStyles(track).forEach { style ->
-            styleAffinities[style] = ((styleAffinities[style] ?: 50) + 2).coerceIn(10, 95)
-        }
-        resolveTrackLanguage(track)?.let { lang ->
-            val key = findLanguageKey(lang)
-            languageAffinities[key] = ((languageAffinities[key] ?: 50) + 2).coerceIn(10, 95)
-        }
-        prefs.savedArtistAffinities = artistAffinities
-        prefs.savedLanguageAffinities = languageAffinities
-        prefs.savedStyleAffinities = styleAffinities
     }
 
     /**
@@ -389,79 +409,81 @@ class RecommendationEngine(
         if (previousGenreScore != null) {
             currentAffinityMap[track.genre] = previousGenreScore.coerceIn(10, 95)
         }
-        if (previousLanguageSnapshot != null) {
-            val (langKey, prevLangScore) = previousLanguageSnapshot
-            if (prevLangScore == null) languageAffinities.remove(langKey)
-            else languageAffinities[langKey] = prevLangScore
-        }
-        if (previousStyleSnapshots.isNotEmpty()) {
-            previousStyleSnapshots.forEach { (style, prevScore) ->
-                if (prevScore == null) styleAffinities.remove(style)
-                else styleAffinities[style] = prevScore
+        synchronized(affinityLock) {
+            if (previousLanguageSnapshot != null) {
+                val (langKey, prevLangScore) = previousLanguageSnapshot
+                if (prevLangScore == null) languageAffinities.remove(langKey)
+                else languageAffinities[langKey] = prevLangScore
             }
-        }
-        if (previousArtistSnapshots.isNotEmpty()) {
-            previousArtistSnapshots.forEach { (artistKey, prevAff) ->
-                if (prevAff == null) artistAffinities.remove(artistKey)
-                else artistAffinities[artistKey] = prevAff
+            if (previousStyleSnapshots.isNotEmpty()) {
+                previousStyleSnapshots.forEach { (style, prevScore) ->
+                    if (prevScore == null) styleAffinities.remove(style)
+                    else styleAffinities[style] = prevScore
+                }
             }
-            prefs.savedArtistAffinities = artistAffinities
-            prefs.savedLanguageAffinities = languageAffinities
-            prefs.savedStyleAffinities = styleAffinities
-            return
-        }
-
-        val artists = track.displayArtists()
-        artists.forEachIndexed { idx, artistName ->
-            val creditWeight = if (idx == 0) 1.0 else 0.55
-            val artistKey = findArtistKey(artistName)
-            val currentArtist = artistAffinities[artistKey] ?: return@forEachIndexed
-
-            when (direction) {
-                SwipeDirection.LIKE -> {
-                    val newLikes = (currentArtist.likeCount - 1).coerceAtLeast(0)
-                    val newScore = (currentArtist.score - 0.08 * creditWeight).coerceAtLeast(-1.0)
-                    if (newLikes == 0 && currentArtist.dislikeCount == 0) {
-                        artistAffinities.remove(artistKey)
-                    } else {
-                        artistAffinities[artistKey] = currentArtist.copy(
-                            score = newScore,
-                            likeCount = newLikes
-                        )
-                    }
+            if (previousArtistSnapshots.isNotEmpty()) {
+                previousArtistSnapshots.forEach { (artistKey, prevAff) ->
+                    if (prevAff == null) artistAffinities.remove(artistKey)
+                    else artistAffinities[artistKey] = prevAff
                 }
-                SwipeDirection.BOOKMARK_INAPP -> {
-                    val newLikes = (currentArtist.likeCount - 1).coerceAtLeast(0)
-                    val newScore = (currentArtist.score - 0.05 * creditWeight).coerceAtLeast(-1.0)
-                    if (newLikes == 0 && currentArtist.dislikeCount == 0) {
-                        artistAffinities.remove(artistKey)
-                    } else {
-                        artistAffinities[artistKey] = currentArtist.copy(
-                            score = newScore,
-                            likeCount = newLikes
-                        )
-                    }
-                }
-                SwipeDirection.DISLIKE -> {
-                    val newDislikes = (currentArtist.dislikeCount - 1).coerceAtLeast(0)
-                    val newScore = (currentArtist.score + 0.12 * creditWeight).coerceAtMost(1.0)
-                    if (currentArtist.likeCount == 0 && newDislikes == 0) {
-                        artistAffinities.remove(artistKey)
-                    } else {
-                        artistAffinities[artistKey] = currentArtist.copy(
-                            score = newScore,
-                            dislikeCount = newDislikes,
-                            isSuppressed = false
-                        )
-                    }
-                }
-                SwipeDirection.SKIP_NEUTRAL -> Unit
+                prefs.savedArtistAffinities = HashMap(artistAffinities)
+                prefs.savedLanguageAffinities = HashMap(languageAffinities)
+                prefs.savedStyleAffinities = HashMap(styleAffinities)
+                return@synchronized
             }
-        }
 
-        prefs.savedArtistAffinities = artistAffinities
-        prefs.savedLanguageAffinities = languageAffinities
-        prefs.savedStyleAffinities = styleAffinities
+            val artists = track.displayArtists()
+            artists.forEachIndexed { idx, artistName ->
+                val creditWeight = if (idx == 0) 1.0 else 0.55
+                val artistKey = findArtistKey(artistName)
+                val currentArtist = artistAffinities[artistKey] ?: return@forEachIndexed
+
+                when (direction) {
+                    SwipeDirection.LIKE -> {
+                        val newLikes = (currentArtist.likeCount - 1).coerceAtLeast(0)
+                        val newScore = (currentArtist.score - 0.08 * creditWeight).coerceAtLeast(-1.0)
+                        if (newLikes == 0 && currentArtist.dislikeCount == 0) {
+                            artistAffinities.remove(artistKey)
+                        } else {
+                            artistAffinities[artistKey] = currentArtist.copy(
+                                score = newScore,
+                                likeCount = newLikes
+                            )
+                        }
+                    }
+                    SwipeDirection.BOOKMARK_INAPP -> {
+                        val newLikes = (currentArtist.likeCount - 1).coerceAtLeast(0)
+                        val newScore = (currentArtist.score - 0.05 * creditWeight).coerceAtLeast(-1.0)
+                        if (newLikes == 0 && currentArtist.dislikeCount == 0) {
+                            artistAffinities.remove(artistKey)
+                        } else {
+                            artistAffinities[artistKey] = currentArtist.copy(
+                                score = newScore,
+                                likeCount = newLikes
+                            )
+                        }
+                    }
+                    SwipeDirection.DISLIKE -> {
+                        val newDislikes = (currentArtist.dislikeCount - 1).coerceAtLeast(0)
+                        val newScore = (currentArtist.score + 0.12 * creditWeight).coerceAtMost(1.0)
+                        if (currentArtist.likeCount == 0 && newDislikes == 0) {
+                            artistAffinities.remove(artistKey)
+                        } else {
+                            artistAffinities[artistKey] = currentArtist.copy(
+                                score = newScore,
+                                dislikeCount = newDislikes,
+                                isSuppressed = false
+                            )
+                        }
+                    }
+                    SwipeDirection.SKIP_NEUTRAL -> Unit
+                }
+            }
+
+            prefs.savedArtistAffinities = HashMap(artistAffinities)
+            prefs.savedLanguageAffinities = HashMap(languageAffinities)
+            prefs.savedStyleAffinities = HashMap(styleAffinities)
+        }
     }
 
     // 2. Passive Genre Decay: nudges inactive genres (>3 days) 1 point toward neutral (40)

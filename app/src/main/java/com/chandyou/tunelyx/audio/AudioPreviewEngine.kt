@@ -224,8 +224,11 @@ class AudioPreviewEngine(
     private val _isAudioReady = MutableStateFlow(false)
     val isAudioReady: StateFlow<Boolean> = _isAudioReady.asStateFlow()
 
-    private val _isMuted = MutableStateFlow(false)
-    val isMuted: StateFlow<Boolean> = _isMuted.asStateFlow()
+    private val _activeStreamIsHighlightClip = MutableStateFlow(false)
+    val activeStreamIsHighlightClip: StateFlow<Boolean> = _activeStreamIsHighlightClip.asStateFlow()
+
+    private val _resolvedAudioDurationSec = MutableStateFlow(0)
+    val resolvedAudioDurationSec: StateFlow<Int> = _resolvedAudioDurationSec.asStateFlow()
 
     private val _playbackProgress = MutableStateFlow(0f)
     val playbackProgress: StateFlow<Float> = _playbackProgress.asStateFlow()
@@ -505,6 +508,8 @@ class AudioPreviewEngine(
         _streamingError.value = null
         _networkWarning.value = null
         _isAudioReady.value = false
+        _activeStreamIsHighlightClip.value = track.provider == MusicProvider.ITUNES
+        _resolvedAudioDurationSec.value = track.durationSeconds
         _isPlaying.value = true
 
         val initialDurationMs = if (track.durationSeconds in 1..30) {
@@ -557,6 +562,9 @@ class AudioPreviewEngine(
                     val res = YouTubeMusicProvider.resolveAudioStreamUrl(videoId, track)
                     if (_currentTrack.value?.id != track.id) return@launch
                     if (!res.streamUrl.isNullOrBlank()) {
+                        if (res.videoDurationSeconds > 0) {
+                            _resolvedAudioDurationSec.value = res.videoDurationSeconds
+                        }
                         startExoPlayerWithUri(track, res.streamUrl)
                     } else {
                         val fallback = YouTubeMusicProvider.resolveCrossProviderPreview(
@@ -593,8 +601,20 @@ class AudioPreviewEngine(
         }
     }
 
+    fun updateActiveTrackArtwork(trackId: String, squareArtworkUrl: String) {
+        val current = _currentTrack.value ?: return
+        if (current.id == trackId && current.artworkUrl != squareArtworkUrl) {
+            _currentTrack.value = current.copy(artworkUrl = squareArtworkUrl)
+        }
+    }
+
     private fun startExoPlayerWithUri(track: Track, streamUri: String) {
         try {
+            val isClipHighlight = streamUri.contains("itunes.apple.com", ignoreCase = true) ||
+                streamUri.contains("mzstatic.com", ignoreCase = true) ||
+                streamUri.contains("_96_p", ignoreCase = true) ||
+                (track.provider == MusicProvider.ITUNES && !streamUri.contains("saavncdn", ignoreCase = true))
+            _activeStreamIsHighlightClip.value = isClipHighlight
             val clipping = MediaItem.ClippingConfiguration.Builder()
                 .setStartPositionMs(0L)
                 .setEndPositionMs(MAX_PREVIEW_MS)
@@ -603,7 +623,7 @@ class AudioPreviewEngine(
                 .setUri(streamUri)
                 .setClippingConfiguration(clipping)
                 .build()
-            exoPlayer?.volume = if (_isMuted.value) 0f else 1.0f
+            exoPlayer?.volume = 1.0f
             exoPlayer?.repeatMode = Player.REPEAT_MODE_ONE
             exoPlayer?.setMediaItem(mediaItem)
             exoPlayer?.prepare()
@@ -629,7 +649,7 @@ class AudioPreviewEngine(
         if (totalMs <= 0L) return
         telemetryDidScrub = true
         val targetMs = positionMs.coerceIn(0L, totalMs)
-        exoPlayer?.seekTo(targetMs)
+        runCatching { exoPlayer?.seekTo(targetMs) }
         _currentPositionMs.value = targetMs
         _playbackProgress.value = (targetMs.toFloat() / totalMs).coerceIn(0f, 1f)
         val remMs = (totalMs - targetMs).coerceAtLeast(0L)
@@ -647,7 +667,7 @@ class AudioPreviewEngine(
                     .setUpstreamDataSourceFactory(prewarmRoutingFactory)
                     .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
-                for (track in tracks.take(2)) {
+                for (track in tracks.take(3)) {
                     if (!isActive) break
                     val rawUrl = track.previewUrl ?: continue
                     if (YouTubeMusicProvider.isYtmPreviewUri(rawUrl)) {
@@ -795,16 +815,11 @@ class AudioPreviewEngine(
         )
     }
 
-    fun toggleMute() {
-        _isMuted.value = !_isMuted.value
-        exoPlayer?.volume = if (_isMuted.value) 0f else 1.0f
-    }
-
     private fun startProgressTimer() {
         progressTrackingJob?.cancel()
         progressTrackingJob = scope.launch {
             while (isActive && _isPlaying.value) {
-                delay(100L)
+                delay(20L)
                 val playerDur = exoPlayer?.duration
                     ?.takeIf { it > 0L && it != C.TIME_UNSET }
                     ?.coerceIn(1000L, MAX_PREVIEW_MS)

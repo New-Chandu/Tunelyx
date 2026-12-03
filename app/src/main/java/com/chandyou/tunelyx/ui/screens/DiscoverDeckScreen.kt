@@ -76,6 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil.imageLoader
 import coil.request.ImageRequest
 import com.chandyou.tunelyx.model.SwipeDirection
@@ -92,6 +93,7 @@ import com.chandyou.tunelyx.ui.screens.discover.TrackDetailsCardOverlay
 import com.chandyou.tunelyx.ui.theme.TunelyxIcons
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
 import com.chandyou.tunelyx.viewmodel.DiscoverViewModel
+import com.chandyou.tunelyx.viewmodel.TunelyxHapticStyle
 import kotlinx.coroutines.flow.StateFlow
 
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -127,6 +129,7 @@ fun DiscoverDeckScreen(
     val searchState by viewModel.discoverSearch.collectAsState()
     val playingTrack by viewModel.audioEngine.currentTrack.collectAsState()
     val isPlaying by viewModel.audioEngine.isPlaying.collectAsState()
+    val isHapticEnabled by viewModel.isHapticEnabled.collectAsState()
 
     // Pre-cache artwork in Coil memory immediately for visible stacked cards
     LaunchedEffect(currentTrack?.id, nextTrack?.id, thirdTrack?.id) {
@@ -185,11 +188,15 @@ fun DiscoverDeckScreen(
                 genres = availableGenres,
                 selectedGenre = selectedDiscoverGenre,
                 isSearchOpen = searchState.isOpen,
+                isPlaying = isPlaying,
+                isHapticEnabled = isHapticEnabled,
                 onGenreSelected = { genre ->
+                    viewModel.performHaptic(view, TunelyxHapticStyle.TICK)
                     viewModel.closeDiscoverSearch()
                     viewModel.selectDiscoverGenre(genre)
                 },
                 onOpenSearch = {
+                    viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
                     viewModel.openDiscoverSearch()
                 }
             )
@@ -225,42 +232,6 @@ fun DiscoverDeckScreen(
                         modifier = Modifier.size(13.dp)
                     )
                 }
-            }
-
-            if (!isOnline && currentTrack != null) {
-                StatusBanner(
-                    message = "Offline — waiting for network to recover",
-                    icon = TunelyxIcons.WifiOff,
-                    accentColor = colors.skipAmber,
-                    onDismiss = null
-                )
-            }
-            if (apiErrorMessage != null && currentTrack != null) {
-                StatusBanner(
-                    message = apiErrorMessage!!,
-                    icon = TunelyxIcons.Warning,
-                    accentColor = colors.accentRed,
-                    onDismiss = { viewModel.dismissApiError() }
-                )
-            }
-            if (activeWarning != null && currentTrack != null) {
-                StatusBanner(
-                    message = activeWarning,
-                    icon = TunelyxIcons.Warning,
-                    accentColor = colors.skipAmber,
-                    onDismiss = {
-                        viewModel.dismissNetworkWarning()
-                        viewModel.audioEngine.clearNetworkWarning()
-                    }
-                )
-            }
-            if (streamingError != null && currentTrack != null) {
-                StatusBanner(
-                    message = streamingError!!,
-                    icon = TunelyxIcons.Warning,
-                    accentColor = colors.accentRed,
-                    onDismiss = { viewModel.audioEngine.clearStreamingError() }
-                )
             }
 
             AnimatedContent(
@@ -404,6 +375,63 @@ fun DiscoverDeckScreen(
                                     )
                                 }
                             }
+
+                            // Floating status overlay anchored inside the deck container so appearing/dismissing
+                            // never resizes or shifts the song card underneath
+                            val floatingAlert: Triple<String, ImageVector, Pair<Color, (() -> Unit)?>>? = when {
+                                currentTrack == null -> null
+                                !isOnline -> Triple(
+                                    "Offline — waiting for connection",
+                                    TunelyxIcons.WifiOff,
+                                    colors.skipAmber to null
+                                )
+                                apiErrorMessage != null -> Triple(
+                                    apiErrorMessage!!,
+                                    TunelyxIcons.Warning,
+                                    colors.accentRed to { viewModel.dismissApiError() }
+                                )
+                                streamingError != null -> Triple(
+                                    streamingError!!,
+                                    TunelyxIcons.Warning,
+                                    colors.accentRed to { viewModel.audioEngine.clearStreamingError() }
+                                )
+                                activeWarning != null -> Triple(
+                                    activeWarning,
+                                    TunelyxIcons.Warning,
+                                    colors.skipAmber to {
+                                        viewModel.dismissNetworkWarning()
+                                        viewModel.audioEngine.clearNetworkWarning()
+                                    }
+                                )
+                                else -> null
+                            }
+
+                            var lastFloatingAlert by remember { mutableStateOf(floatingAlert) }
+                            if (floatingAlert != null) {
+                                lastFloatingAlert = floatingAlert
+                            }
+
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = floatingAlert != null && !showTrackDetailsSheet,
+                                enter = fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                                    slideInVertically(tween(220, easing = FastOutSlowInEasing)) { -it / 2 },
+                                exit = fadeOut(tween(150, easing = FastOutSlowInEasing)) +
+                                    slideOutVertically(tween(170, easing = FastOutSlowInEasing)) { -it / 2 },
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .zIndex(4f)
+                                    .padding(top = 10.dp, start = 12.dp, end = 12.dp)
+                            ) {
+                                val rendered = floatingAlert ?: lastFloatingAlert
+                                if (rendered != null) {
+                                    StatusBanner(
+                                        message = rendered.first,
+                                        icon = rendered.second,
+                                        accentColor = rendered.third.first,
+                                        onDismiss = rendered.third.second
+                                    )
+                                }
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(22.dp))
@@ -414,9 +442,12 @@ fun DiscoverDeckScreen(
     }
 
     songToShare?.let { track ->
+        val preferredAppPackage by viewModel.preferredExternalPlayerPackage.collectAsState()
         SongSharePopupDialog(
             track = track,
-            onDismiss = { songToShare = null }
+            onDismiss = { songToShare = null },
+            preferredExternalPlayerPackage = preferredAppPackage,
+            onSetPreferredExternalPlayer = { pkg -> viewModel.setPreferredExternalPlayerPackage(pkg) }
         )
     }
 }
@@ -524,10 +555,17 @@ private fun DeckStackStage(
                 onDragUpdate = { dir, intensity ->
                     viewModel.updateDeckDragFeedback(dir, intensity)
                 },
-                onSwipeComplete = { dir ->
-                    viewModel.performHaptic(view, isStrong = (dir == SwipeDirection.LIKE || dir == SwipeDirection.DISLIKE))
-                    viewModel.onSwipe(dir)
+                onSwipeComplete = { dir, isProgrammatic ->
                     onProgrammaticSwipeHandled()
+                    if (!isProgrammatic) {
+                        val hapticStyle = when (dir) {
+                            SwipeDirection.LIKE -> TunelyxHapticStyle.CONFIRM
+                            SwipeDirection.DISLIKE -> TunelyxHapticStyle.REJECT
+                            SwipeDirection.BOOKMARK_INAPP, SwipeDirection.SKIP_NEUTRAL -> TunelyxHapticStyle.CLICK
+                        }
+                        viewModel.performHaptic(view, hapticStyle)
+                    }
+                    viewModel.onSwipe(dir)
                     viewModel.updateDeckDragFeedback(null, 0f)
                 },
                 onOpenTrackDetails = onOpenTrackDetails,
@@ -547,38 +585,49 @@ private fun StatusBanner(
     val colors = TunelyxTheme.colors
     Row(
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 3.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(accentColor.copy(alpha = 0.14f))
-            .border(1.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .shadow(
+                elevation = if (colors.isDark) 12.dp else 6.dp,
+                shape = RoundedCornerShape(16.dp),
+                spotColor = if (colors.isDark) Color.Black else Color(0x33000000)
+            )
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.bgSurfaceElevated.copy(alpha = 0.96f))
+            .border(0.8.dp, colors.borderSubtle, RoundedCornerShape(16.dp))
+            .padding(start = 12.dp, end = if (onDismiss != null) 6.dp else 12.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(accentColor.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = accentColor,
-                modifier = Modifier.size(16.dp)
-            )
-            Text(
-                text = message,
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                modifier = Modifier.size(13.dp)
             )
         }
+        Text(
+            text = message,
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = colors.textPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
+        )
         if (onDismiss != null) {
-            IconButton(
-                onClick = onDismiss,
-                modifier = Modifier.size(24.dp)
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = TunelyxIcons.Close,

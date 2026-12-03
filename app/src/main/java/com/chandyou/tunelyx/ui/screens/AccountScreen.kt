@@ -86,6 +86,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
+import com.chandyou.tunelyx.data.TasteProfileCalculator
 import com.chandyou.tunelyx.model.ActivityBreakdown
 import com.chandyou.tunelyx.model.GenreAffinityStat
 import com.chandyou.tunelyx.model.GenreTrajectory
@@ -103,8 +104,10 @@ fun YouScreen(
     val colors = TunelyxTheme.colors
     val tasteProfile by viewModel.tasteProfile.collectAsState()
     val userName by viewModel.userName.collectAsState()
+    val totalRuntimeSeconds by viewModel.totalRuntimeSeconds.collectAsState()
     val isShowGenresChart by viewModel.isGenreTrendsExpanded.collectAsState()
     val isImmersiveDockEnabled by viewModel.isImmersiveDockEnabled.collectAsState()
+    val isHapticEnabled by viewModel.isHapticEnabled.collectAsState()
     val playingTrack by viewModel.audioEngine.currentTrack.collectAsState()
     val bottomPad = when {
         isImmersiveDockEnabled -> if (playingTrack != null || viewModel.currentTrack != null) 156.dp else 98.dp
@@ -259,9 +262,12 @@ fun YouScreen(
                         label = "SAVED",
                         modifier = Modifier.weight(1f)
                     )
+                    val formattedRuntime = remember(totalRuntimeSeconds) {
+                        TasteProfileCalculator.formatCompactRuntime(totalRuntimeSeconds)
+                    }
                     TasteMetricPill(
-                        value = "${tasteProfile.discoveryRatePercentage}%",
-                        label = "DISCOVERY",
+                        value = formattedRuntime,
+                        label = "TIME",
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -394,6 +400,7 @@ fun YouScreen(
                     } else {
                         AppActivityChart(
                             breakdown = tasteProfile.activityBreakdown,
+                            isHapticEnabled = isHapticEnabled,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -437,7 +444,7 @@ fun YouScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = "Genre Breakdown",
+                                        text = "Top Genres",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontSize = 14.sp,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
@@ -501,15 +508,17 @@ fun YouScreen(
                     label = "profileBreakdownArtistsSwitch"
                 ) { tab ->
                     if (tab == 0) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             tasteProfile.topGenres.forEachIndexed { idx, stat ->
                                 GenreAffinityBar(
                                     stat = stat,
-                                    modifier = Modifier.padding(vertical = 8.dp)
+                                    rank = idx + 1
                                 )
-                                if (idx < tasteProfile.topGenres.lastIndex) {
-                                    HorizontalDivider(color = itemDividerColor, thickness = 0.6.dp)
-                                }
                             }
                         }
                     } else {
@@ -747,56 +756,91 @@ private fun TasteMetricPill(
 @Composable
 private fun GenreAffinityBar(
     stat: GenreAffinityStat,
+    rank: Int,
     modifier: Modifier = Modifier
 ) {
     val colors = TunelyxTheme.colors
-    val percentageInt = stat.percentage.toInt().coerceIn(0, 100)
+    val percentageInt = stat.percentage.roundToInt().coerceIn(0, 100)
+    val animatedFill by animateFloatAsState(
+        targetValue = (stat.percentage / 100f).coerceIn(0.03f, 1f),
+        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+        label = "genreFill"
+    )
+    val rowBg = if (colors.isDark) {
+        colors.bgSurfaceElevated.copy(alpha = 0.62f)
+    } else {
+        colors.bgSurfaceElevated.copy(alpha = 0.85f)
+    }
+    val rowBorder = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.14f else 0.18f)
 
-    Column(modifier = modifier.fillMaxWidth()) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(rowBg)
+            .border(0.6.dp, rowBorder, RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = String.format("%02d", rank),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textTertiary
+                )
                 Box(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)
                         .background(stat.genre.baseColor)
                 )
-                Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = stat.genre.displayName,
                     style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.textPrimary
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Text(
                 text = "$percentageInt%",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.textSecondary
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary
             )
         }
-
-        Spacer(modifier = Modifier.height(5.dp))
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(3.dp))
-                .background(colors.bgSurfaceElevated)
+                .height(4.dp)
+                .clip(CircleShape)
+                .background(if (colors.isDark) Color(0x16FFFFFF) else Color(0x12000000))
         ) {
-            val fillFraction = (stat.percentage / 100f).coerceIn(0.02f, 1f)
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(fillFraction)
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(stat.genre.baseColor)
+                    .fillMaxWidth(animatedFill)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                stat.genre.baseColor,
+                                stat.genre.baseColor.copy(alpha = 0.72f)
+                            )
+                        )
+                    )
             )
         }
     }
@@ -805,6 +849,7 @@ private fun GenreAffinityBar(
 @Composable
 fun AppActivityChart(
     breakdown: ActivityBreakdown,
+    isHapticEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val colors = TunelyxTheme.colors
@@ -900,13 +945,17 @@ fun AppActivityChart(
                         onDragStart = { offset ->
                             val next = xToIndex(offset.x)
                             scrubbedDayIndex = next
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (isHapticEnabled) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
                         },
                         onDrag = { change, _ ->
                             val next = xToIndex(change.position.x)
                             if (next != scrubbedDayIndex) {
                                 scrubbedDayIndex = next
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (isHapticEnabled) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
                             }
                         },
                         onDragEnd = { scrubbedDayIndex = null },
@@ -1152,7 +1201,9 @@ fun AppActivityChart(
                             detectTapGestures(
                                 onPress = {
                                     heldSeriesName = label
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (isHapticEnabled) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
                                     tryAwaitRelease()
                                     if (heldSeriesName == label) {
                                         heldSeriesName = null

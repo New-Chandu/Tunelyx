@@ -386,4 +386,19 @@ object TasteProfileCalculator {
             )
         }
     }
+
+    /**
+     * Formats cumulative app runtime without decimals:
+     * - Under 60 minutes: e.g. "42m"
+     * - 60 minutes or more: whole integer hours, e.g. "1h", "445h", "545h"
+     */
+    fun formatCompactRuntime(totalSeconds: Long): String {
+        val totalMinutes = totalSeconds.coerceAtLeast(0L) / 60L
+        return if (totalMinutes < 60L) {
+            "${totalMinutes}m"
+        } else {
+            val totalHours = totalMinutes / 60L
+            "${totalHours}h"
+        }
+    }
 }

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -338,30 +339,43 @@ private fun RemovableFilterChip(
     Row(
         modifier = Modifier
             .scale(chipScale)
-            .clip(RoundedCornerShape(8.dp))
-            .background(colors.bgSurfaceElevated)
-            .border(1.dp, colors.borderSubtle, RoundedCornerShape(8.dp))
+            .clip(CircleShape)
+            .background(if (colors.isDark) androidx.compose.ui.graphics.Color(0x14FFFFFF) else colors.bgSurfaceElevated)
+            .border(0.75.dp, colors.borderSubtle, CircleShape)
             .clickable(
                 interactionSource = chipInteraction,
                 indication = null,
                 onClick = onRemove
             )
-            .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.bodySmall,
+            fontSize = 13.sp,
             color = colors.textPrimary,
-            fontWeight = FontWeight.Medium
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
         )
-        Icon(
-            imageVector = TunelyxIcons.Close,
-            contentDescription = removeContentDescription,
-            tint = colors.dislikeRed,
-            modifier = Modifier.size(15.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .clip(CircleShape)
+                .background(
+                    if (colors.isDark) androidx.compose.ui.graphics.Color(0x1EFFFFFF)
+                    else androidx.compose.ui.graphics.Color(0x10000000)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = TunelyxIcons.Close,
+                contentDescription = removeContentDescription,
+                tint = colors.textSecondary,
+                modifier = Modifier.size(11.dp)
+            )
+        }
     }
 }
 

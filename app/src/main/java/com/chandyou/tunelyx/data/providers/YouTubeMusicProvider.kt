@@ -20,7 +20,8 @@ import java.util.concurrent.ConcurrentHashMap
 data class YtmStreamResolution(
     val streamUrl: String? = null,
     val userAgent: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val videoDurationSeconds: Int = 0
 )
 
 object YouTubeMusicProvider : MusicProviderClient {
@@ -54,12 +55,22 @@ object YouTubeMusicProvider : MusicProviderClient {
 
     internal fun remainingCooldownSeconds(): Long = rateGuard.remainingCooldownSeconds()
 
-    private data class CachedStream(val url: String, val userAgent: String, val cachedAtMs: Long)
+    private data class CachedStream(
+        val url: String,
+        val userAgent: String,
+        val cachedAtMs: Long,
+        val durationSeconds: Int = 0
+    )
 
     // Access-ordered LRU cache so frequently revisited tracks aren't evicted prematurely
     private val streamCache = object : LinkedHashMap<String, CachedStream>(MAX_STREAM_CACHE, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedStream>?): Boolean {
             return size > MAX_STREAM_CACHE
+        }
+    }
+    private val squareArtworkCache = object : LinkedHashMap<String, String>(120, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean {
+            return size > 120
         }
     }
     private val urlUserAgentMap = ConcurrentHashMap<String, String>()
@@ -271,8 +282,12 @@ object YouTubeMusicProvider : MusicProviderClient {
     }
 
     suspend fun resolveAudioStreamUrl(videoId: String, track: Track? = null): YtmStreamResolution {
-        getCachedStreamUrl(videoId)?.let { cached ->
-            return YtmStreamResolution(streamUrl = cached, userAgent = userAgentForStreamUrl(cached))
+        getCachedStreamEntry(videoId)?.let { cached ->
+            return YtmStreamResolution(
+                streamUrl = cached.url,
+                userAgent = cached.userAgent,
+                videoDurationSeconds = cached.durationSeconds
+            )
         }
         val newDeferred = CompletableDeferred<YtmStreamResolution>()
         val existing = inFlightStreamResolutions.putIfAbsent(videoId, newDeferred)
@@ -292,8 +307,12 @@ object YouTubeMusicProvider : MusicProviderClient {
     }
 
     private suspend fun resolveAudioStreamUrlInternal(videoId: String, track: Track? = null): YtmStreamResolution = withContext(Dispatchers.IO) {
-        getCachedStreamUrl(videoId)?.let { cached ->
-            return@withContext YtmStreamResolution(streamUrl = cached, userAgent = userAgentForStreamUrl(cached))
+        getCachedStreamEntry(videoId)?.let { cached ->
+            return@withContext YtmStreamResolution(
+                streamUrl = cached.url,
+                userAgent = cached.userAgent,
+                videoDurationSeconds = cached.durationSeconds
+            )
         }
 
         val clientProfiles = listOf(
@@ -371,12 +390,36 @@ object YouTubeMusicProvider : MusicProviderClient {
                 continue
             }
             val json = res.json ?: continue
+            val videoDetails = json.optJSONObject("videoDetails")
+            val resolvedLengthSec = videoDetails?.optString("lengthSeconds")?.toIntOrNull() ?: 0
+            val resolvedTitle = videoDetails?.optString("title").orEmpty()
+            val resolvedAuthor = videoDetails?.optString("author").orEmpty()
+            if (resolvedTitle.isNotBlank() && isCompilationOrMixTrack(resolvedTitle, resolvedAuthor, "", resolvedLengthSec)) {
+                lastErr = "Filtered non-song YT Music item."
+                break
+            }
+            if (resolvedLengthSec > 450 || (resolvedLengthSec in 1..44)) {
+                lastErr = "Filtered invalid YT Music track duration."
+                break
+            }
+            if (track != null &&
+                track.durationSeconds > 45 &&
+                resolvedLengthSec > 45 &&
+                kotlin.math.abs(resolvedLengthSec - track.durationSeconds) > 55
+            ) {
+                lastErr = "YT Music stream duration mismatch."
+                break
+            }
             val directUrl = extractBestAudioUrl(json)
             if (!directUrl.isNullOrBlank()) {
                 val originalIdx = clientProfiles.indexOf(profile)
                 if (originalIdx >= 0) preferredPlayerProfileIdx = originalIdx
-                putCachedStreamUrl(videoId, directUrl, profile.userAgent)
-                return@withContext YtmStreamResolution(streamUrl = directUrl, userAgent = profile.userAgent)
+                putCachedStreamUrl(videoId, directUrl, profile.userAgent, resolvedLengthSec)
+                return@withContext YtmStreamResolution(
+                    streamUrl = directUrl,
+                    userAgent = profile.userAgent,
+                    videoDurationSeconds = resolvedLengthSec
+                )
             }
             val reason = json.optJSONObject("playabilityStatus")?.optString("reason").orEmpty()
             if (reason.isNotBlank()) {
@@ -387,8 +430,11 @@ object YouTubeMusicProvider : MusicProviderClient {
         if (track != null) {
             val fallbackUrl = resolveCrossProviderPreview(track.title, track.artist, track.language)
             if (!fallbackUrl.isNullOrBlank()) {
-                putCachedStreamUrl(videoId, fallbackUrl)
-                return@withContext YtmStreamResolution(streamUrl = fallbackUrl)
+                putCachedStreamUrl(videoId, fallbackUrl, durationSeconds = track.durationSeconds)
+                return@withContext YtmStreamResolution(
+                    streamUrl = fallbackUrl,
+                    videoDurationSeconds = track.durationSeconds
+                )
             }
         }
 
@@ -396,6 +442,7 @@ object YouTubeMusicProvider : MusicProviderClient {
     }
 
     suspend fun resolveCrossProviderPreview(title: String, artist: String, language: String? = null): String? = withContext(Dispatchers.IO) {
+        if (isCompilationOrMixTrack(title, artist)) return@withContext null
         val cleanTitle = cleanTrackTitle(title)
         val cleanArtist = artist.split(",").firstOrNull()?.trim() ?: artist
         val cacheKey = "preview_cross::${cleanTitle.lowercase()}::${cleanArtist.lowercase()}"
@@ -405,23 +452,30 @@ object YouTubeMusicProvider : MusicProviderClient {
         if (query.isEmpty()) return@withContext null
         val langHint = if (!language.isNullOrBlank()) setOf(language) else emptySet()
 
-        // Race rate-guarded fallback providers concurrently so fallback completes in 1 RTT
+        // Prefer JioSaavn first because its streams start from 0:00 (matching full-track lyrics),
+        // falling back to iTunes 30s highlights only when JioSaavn has no match.
         val resolved = coroutineScope {
-            val itunesDeferred = if (ITunesProvider.rateGuard.remainingCooldownSeconds() == 0L) {
-                async {
-                    ITunesProvider.searchTracks(query = query, languages = langHint, limit = 5)
-                        .tracks.firstOrNull { !it.previewUrl.isNullOrBlank() }?.previewUrl
-                }
-            } else null
-
             val saavnDeferred = if (JioSaavnProvider.rateGuard.remainingCooldownSeconds() == 0L) {
                 async {
-                    JioSaavnProvider.searchTracks(query = query, languages = langHint, limit = 5)
-                        .tracks.firstOrNull { !it.previewUrl.isNullOrBlank() }?.previewUrl
+                    JioSaavnProvider.searchTracks(query = query, languages = langHint, limit = 6)
+                        .tracks.firstOrNull { cand ->
+                            !cand.previewUrl.isNullOrBlank() &&
+                                ProviderNormalizer.isMatchingTrackCandidate(cleanTitle, artist, cand)
+                        }?.previewUrl
                 }
             } else null
 
-            itunesDeferred?.await() ?: saavnDeferred?.await()
+            val itunesDeferred = if (ITunesProvider.rateGuard.remainingCooldownSeconds() == 0L) {
+                async {
+                    ITunesProvider.searchTracks(query = query, languages = langHint, limit = 6)
+                        .tracks.firstOrNull { cand ->
+                            !cand.previewUrl.isNullOrBlank() &&
+                                ProviderNormalizer.isMatchingTrackCandidate(cleanTitle, artist, cand)
+                        }?.previewUrl
+                }
+            } else null
+
+            saavnDeferred?.await() ?: itunesDeferred?.await()
         }
 
         if (!resolved.isNullOrBlank()) {
@@ -429,6 +483,59 @@ object YouTubeMusicProvider : MusicProviderClient {
             return@withContext resolved
         }
 
+        null
+    }
+
+    fun needsSquareArtworkFallback(track: Track): Boolean {
+        if (track.provider != MusicProvider.YOUTUBE_MUSIC) return false
+        val art = track.artworkUrl
+        if (art.isNullOrBlank()) return true
+        return art.contains("ytimg.com", ignoreCase = true) || art.contains("img.youtube.com", ignoreCase = true)
+    }
+
+    suspend fun resolveSquareArtworkUrl(track: Track): String? = withContext(Dispatchers.IO) {
+        if (!needsSquareArtworkFallback(track)) return@withContext track.artworkUrl
+        val cleanTitle = cleanTrackTitle(track.title)
+        val primaryArtist = track.displayArtists().firstOrNull().orEmpty()
+        val cacheKey = "art_sq::${cleanTitle.lowercase()}::${primaryArtist.lowercase()}"
+        synchronized(squareArtworkCache) {
+            squareArtworkCache[cacheKey]?.let { return@withContext it }
+        }
+
+        val query = "$cleanTitle $primaryArtist".trim()
+        if (query.isEmpty()) return@withContext null
+        val langHint = track.language?.takeIf { it.isNotBlank() }?.let { setOf(it) } ?: emptySet()
+
+        val resolved = coroutineScope {
+            val itunesDeferred = if (ITunesProvider.rateGuard.remainingCooldownSeconds() == 0L) {
+                async {
+                    ITunesProvider.searchTracks(query = query, languages = langHint, limit = 6)
+                        .tracks.firstOrNull { cand ->
+                            !cand.artworkUrl.isNullOrBlank() &&
+                                ProviderNormalizer.isMatchingTrackCandidate(cleanTitle, track.artist, cand)
+                        }?.artworkUrl
+                }
+            } else null
+
+            val saavnDeferred = if (JioSaavnProvider.rateGuard.remainingCooldownSeconds() == 0L) {
+                async {
+                    JioSaavnProvider.searchTracks(query = query, languages = langHint, limit = 6)
+                        .tracks.firstOrNull { cand ->
+                            !cand.artworkUrl.isNullOrBlank() &&
+                                ProviderNormalizer.isMatchingTrackCandidate(cleanTitle, track.artist, cand)
+                        }?.artworkUrl
+                }
+            } else null
+
+            itunesDeferred?.await() ?: saavnDeferred?.await()
+        }
+
+        if (!resolved.isNullOrBlank()) {
+            synchronized(squareArtworkCache) {
+                squareArtworkCache[cacheKey] = resolved
+            }
+            return@withContext resolved
+        }
         null
     }
 
@@ -614,13 +721,14 @@ object YouTubeMusicProvider : MusicProviderClient {
     }
 
     private fun isExplicitVideoRenderer(runs: JSONArray?, fallbackLine: String): Boolean {
+        val blockedTypes = setOf("video", "podcast", "episode", "interview", "audiobook")
         if (runs != null) {
             for (i in 0 until runs.length()) {
-                val txt = runs.optJSONObject(i)?.optString("text")?.trim().orEmpty()
-                if (txt.equals("Video", ignoreCase = true)) return true
+                val txt = runs.optJSONObject(i)?.optString("text")?.trim().orEmpty().lowercase()
+                if (txt in blockedTypes) return true
             }
         }
-        return fallbackLine.split("•").any { it.trim().equals("Video", ignoreCase = true) }
+        return fallbackLine.split("•").any { it.trim().lowercase() in blockedTypes }
     }
 
     fun isCompilationOrMixTrack(
@@ -788,43 +896,61 @@ object YouTubeMusicProvider : MusicProviderClient {
             ?.optJSONObject("thumbnail")
             ?.optJSONArray("thumbnails")
             ?: return null
-        var bestUrl: String? = null
-        var bestWidth = -1
+        var bestSquareUrl: String? = null
+        var bestSquareWidth = -1
+        var bestAnyUrl: String? = null
+        var bestAnyWidth = -1
         for (i in 0 until thumbs.length()) {
             val item = thumbs.optJSONObject(i) ?: continue
             val w = item.optInt("width", 0)
+            val h = item.optInt("height", 0)
             val u = item.optString("url").takeIf { it.startsWith("http") } ?: continue
-            if (w >= bestWidth) {
-                bestWidth = w
-                bestUrl = u
+            if (w > 0 && w == h && w >= bestSquareWidth) {
+                bestSquareWidth = w
+                bestSquareUrl = u
+            }
+            if (w >= bestAnyWidth) {
+                bestAnyWidth = w
+                bestAnyUrl = u
             }
         }
-        return bestUrl
+        return bestSquareUrl ?: bestAnyUrl
     }
 
     @Synchronized
-    fun getCachedStreamUrl(videoId: String): String? {
+    private fun getCachedStreamEntry(videoId: String): CachedStream? {
         val entry = streamCache[videoId] ?: return null
         if (System.currentTimeMillis() - entry.cachedAtMs > STREAM_TTL_MS) {
             streamCache.remove(videoId)
             return null
         }
-        return entry.url
+        return entry
     }
 
     @Synchronized
-    private fun putCachedStreamUrl(videoId: String, url: String, userAgent: String = YTM_STREAM_USER_AGENT) {
+    fun getCachedStreamUrl(videoId: String): String? = getCachedStreamEntry(videoId)?.url
+
+    @Synchronized
+    private fun putCachedStreamUrl(
+        videoId: String,
+        url: String,
+        userAgent: String = YTM_STREAM_USER_AGENT,
+        durationSeconds: Int = 0
+    ) {
         if (urlUserAgentMap.size >= MAX_STREAM_CACHE * 2) {
             urlUserAgentMap.clear()
         }
         urlUserAgentMap[url] = userAgent
-        streamCache[videoId] = CachedStream(url, userAgent, System.currentTimeMillis())
+        streamCache[videoId] = CachedStream(url, userAgent, System.currentTimeMillis(), durationSeconds)
     }
 
     @Synchronized
     fun clearStreamCache() {
         streamCache.clear()
         urlUserAgentMap.clear()
+        synchronized(squareArtworkCache) {
+            squareArtworkCache.clear()
+        }
     }
 
     private data class PlayerClientProfile(

@@ -7,6 +7,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -23,6 +24,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -84,6 +86,8 @@ fun DiscoverGenreSelectorRow(
     genres: List<Genre>,
     selectedGenre: Genre?,
     isSearchOpen: Boolean,
+    isPlaying: Boolean = true,
+    isHapticEnabled: Boolean = true,
     onGenreSelected: (Genre?) -> Unit,
     onOpenSearch: () -> Unit,
     modifier: Modifier = Modifier
@@ -136,7 +140,9 @@ fun DiscoverGenreSelectorRow(
                     val next = (stickyPullPx.value + available.x * resistance).coerceIn(0f, maxPullPx)
                     if (next >= triggerThresholdPx && !hasTriggeredHaptic) {
                         hasTriggeredHaptic = true
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (isHapticEnabled) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
                     }
                     scope.launch { stickyPullPx.snapTo(next) }
                     return Offset(available.x, 0f)
@@ -223,7 +229,8 @@ fun DiscoverGenreSelectorRow(
                 .graphicsLayer {
                     translationX = stickyPullPx.value
                 },
-            showEqualizerMotif = true
+            showEqualizerMotif = true,
+            isPlaying = isPlaying
         )
     }
 }
@@ -235,6 +242,8 @@ fun GenreFilterChips(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     showEqualizerMotif: Boolean = true,
+    isPlaying: Boolean = true,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
     scrollState: androidx.compose.foundation.ScrollState = rememberScrollState()
 ) {
     val colors = TunelyxTheme.colors
@@ -299,7 +308,7 @@ fun GenreFilterChips(
     Box(
         modifier = modifier
             .horizontalScroll(scrollState)
-            .padding(horizontal = 18.dp, vertical = 8.dp)
+            .padding(contentPadding)
     ) {
         Box(
             modifier = Modifier
@@ -347,6 +356,7 @@ fun GenreFilterChips(
                 showDots = true,
                 showEqualizerMotif = showEqualizerMotif,
                 showEqualizerGraphics = false,
+                isPlaying = isPlaying,
                 pillLeft = pillLeft,
                 pillRight = pillRight,
                 dotCenters = dotCenters,
@@ -363,6 +373,7 @@ fun GenreFilterChips(
                 showDots = false,
                 showEqualizerMotif = showEqualizerMotif,
                 showEqualizerGraphics = true,
+                isPlaying = isPlaying,
                 pillLeft = pillLeft,
                 pillRight = pillRight,
                 dotCenters = dotCenters,
@@ -401,6 +412,7 @@ private fun ChipRowLayer(
     showDots: Boolean,
     showEqualizerMotif: Boolean,
     showEqualizerGraphics: Boolean,
+    isPlaying: Boolean,
     pillLeft: Animatable<Float, AnimationVector1D>,
     pillRight: Animatable<Float, AnimationVector1D>,
     dotCenters: Map<Int, Float>,
@@ -441,7 +453,7 @@ private fun ChipRowLayer(
                     ) {
                         Row {
                             if (showEqualizerGraphics) {
-                                MiniEqualizerBars(color = textColor)
+                                MiniEqualizerBars(color = textColor, isPlaying = isPlaying)
                             } else {
                                 Spacer(Modifier.width(11.dp))
                             }
@@ -494,17 +506,29 @@ private fun ChipRowLayer(
 }
 
 @Composable
-private fun MiniEqualizerBars(color: Color) {
-    val inf = rememberInfiniteTransition(label = "eq")
-    val h1 by inf.animateFloat(0.35f, 0.95f, infiniteRepeatable(tween(420), RepeatMode.Reverse), label = "b1")
-    val h2 by inf.animateFloat(0.95f, 0.40f, infiniteRepeatable(tween(360), RepeatMode.Reverse), label = "b2")
-    val h3 by inf.animateFloat(0.45f, 0.90f, infiniteRepeatable(tween(470), RepeatMode.Reverse), label = "b3")
+private fun MiniEqualizerBars(color: Color, isPlaying: Boolean) {
+    val h1: Float
+    val h2: Float
+    val h3: Float
+    if (isPlaying) {
+        val inf = rememberInfiniteTransition(label = "eq")
+        h1 = inf.animateFloat(0.35f, 0.95f, infiniteRepeatable(tween(420), RepeatMode.Reverse), label = "b1").value
+        h2 = inf.animateFloat(0.95f, 0.40f, infiniteRepeatable(tween(360), RepeatMode.Reverse), label = "b2").value
+        h3 = inf.animateFloat(0.45f, 0.90f, infiniteRepeatable(tween(470), RepeatMode.Reverse), label = "b3").value
+    } else {
+        h1 = 0.24f
+        h2 = 0.24f
+        h3 = 0.24f
+    }
+    val smooth1 by animateFloatAsState(h1, tween(if (isPlaying) 60 else 220), label = "eqFlat1")
+    val smooth2 by animateFloatAsState(h2, tween(if (isPlaying) 60 else 220), label = "eqFlat2")
+    val smooth3 by animateFloatAsState(h3, tween(if (isPlaying) 60 else 220), label = "eqFlat3")
 
     Canvas(modifier = Modifier.size(width = 11.dp, height = 11.dp)) {
         val barW = 2.dp.toPx()
         val gap = (size.width - barW * 3f) / 2f
-        listOf(h1, h2, h3).forEachIndexed { i, frac ->
-            val bh = size.height * frac
+        listOf(smooth1, smooth2, smooth3).forEachIndexed { i, frac ->
+            val bh = (size.height * frac).coerceAtLeast(barW)
             drawRoundRect(
                 color = color,
                 topLeft = Offset(i * (barW + gap), (size.height - bh) / 2f),

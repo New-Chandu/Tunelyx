@@ -47,6 +47,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.chandyou.tunelyx.data.ExternalPlayerHelper
+import com.chandyou.tunelyx.data.LyricsTranslateTarget
 import com.chandyou.tunelyx.model.HapticIntensity
 import com.chandyou.tunelyx.model.MusicProvider
 import com.chandyou.tunelyx.model.PreloadMode
@@ -56,6 +58,7 @@ import com.chandyou.tunelyx.ui.components.appleOverscroll
 import com.chandyou.tunelyx.ui.theme.TunelyxIcons
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
 import com.chandyou.tunelyx.viewmodel.DiscoverViewModel
+import com.chandyou.tunelyx.viewmodel.TunelyxHapticStyle
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -74,6 +77,8 @@ fun PlaybackScreen(
     val diskCacheLimitMb by viewModel.diskCacheLimitMb.collectAsState()
     val sleepTimerOption by viewModel.sleepTimerOption.collectAsState()
     val sleepTimerRemainingSeconds by viewModel.sleepTimerRemainingSeconds.collectAsState()
+    val lyricsTranslateTarget by viewModel.lyricsTranslateTarget.collectAsState()
+    val preferredExternalPlayerPackage by viewModel.preferredExternalPlayerPackage.collectAsState()
     val view = LocalView.current
 
     val dividerColor = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.08f else 0.10f)
@@ -137,7 +142,10 @@ fun PlaybackScreen(
                     isSelected = currentProvider == provider,
                     activeFill = activeFill,
                     activeInk = activeInk,
-                    onClick = { viewModel.setMusicProvider(provider) },
+                    onClick = {
+                        viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                        viewModel.setMusicProvider(provider)
+                    },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -181,7 +189,10 @@ fun PlaybackScreen(
                     isSelected = sleepTimerOption == option,
                     activeFill = activeFill,
                     activeInk = activeInk,
-                    onClick = { viewModel.setSleepTimer(option) }
+                    onClick = {
+                        viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                        viewModel.setSleepTimer(option)
+                    }
                 )
             }
         }
@@ -203,7 +214,10 @@ fun PlaybackScreen(
                     isSelected = preloadMode == mode,
                     activeFill = activeFill,
                     activeInk = activeInk,
-                    onClick = { viewModel.setPreloadMode(mode) },
+                    onClick = {
+                        viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                        viewModel.setPreloadMode(mode)
+                    },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -222,7 +236,10 @@ fun PlaybackScreen(
                     isSelected = streamBufferPreset == preset,
                     activeFill = activeFill,
                     activeInk = activeInk,
-                    onClick = { viewModel.setStreamBufferPreset(preset) },
+                    onClick = {
+                        viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                        viewModel.setStreamBufferPreset(preset)
+                    },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -241,8 +258,73 @@ fun PlaybackScreen(
                     isSelected = diskCacheLimitMb == limitMb,
                     activeFill = activeFill,
                     activeInk = activeInk,
-                    onClick = { viewModel.setDiskCacheLimitMb(limitMb) },
+                    onClick = {
+                        viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                        viewModel.setDiskCacheLimitMb(limitMb)
+                    },
                     modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(18.dp))
+        HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+        Spacer(modifier = Modifier.height(18.dp))
+
+        // 4. Lyrics Translate
+        SectionHeaderLabel("LYRICS TRANSLATE")
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            LyricsTranslateTarget.entries.forEach { target ->
+                CompactChoiceChip(
+                    label = target.displayName,
+                    isSelected = lyricsTranslateTarget == target,
+                    activeFill = activeFill,
+                    activeInk = activeInk,
+                    onClick = {
+                        viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                        viewModel.setLyricsTranslateTarget(target)
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(18.dp))
+        HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+        Spacer(modifier = Modifier.height(18.dp))
+
+        // 5. Play in App preferred player selector (no separate toggle)
+        SectionHeaderLabel("PLAY IN APP")
+        Spacer(modifier = Modifier.height(8.dp))
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            CompactChoiceChip(
+                label = "Always Ask",
+                isSelected = preferredExternalPlayerPackage == null,
+                activeFill = activeFill,
+                activeInk = activeInk,
+                onClick = {
+                    viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                    viewModel.setPreferredExternalPlayerPackage(null)
+                }
+            )
+            ExternalPlayerHelper.ALL_PLAYER_OPTIONS.forEach { playerOption ->
+                CompactChoiceChip(
+                    label = playerOption.displayName,
+                    isSelected = preferredExternalPlayerPackage == playerOption.packageName,
+                    activeFill = activeFill,
+                    activeInk = activeInk,
+                    onClick = {
+                        viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                        viewModel.setPreferredExternalPlayerPackage(playerOption.packageName)
+                    }
                 )
             }
         }
@@ -251,14 +333,14 @@ fun PlaybackScreen(
         HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
         Spacer(modifier = Modifier.height(14.dp))
 
-        // 4. Haptics
+        // 6. Haptics
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable {
                     val newState = !isHapticEnabled
                     viewModel.setHapticEnabled(newState)
-                    if (newState) viewModel.performHaptic(view)
+                    if (newState) viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
                 }
                 .padding(vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -272,9 +354,9 @@ fun PlaybackScreen(
             )
             Switch(
                 checked = isHapticEnabled,
-                onCheckedChange = {
-                    viewModel.setHapticEnabled(it)
-                    if (it) viewModel.performHaptic(view)
+                onCheckedChange = { newState ->
+                    viewModel.setHapticEnabled(newState)
+                    if (newState) viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
                 },
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = colors.onAccent,

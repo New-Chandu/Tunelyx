@@ -1,6 +1,8 @@
 ﻿package com.chandyou.tunelyx.ui.components
 
-import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -9,6 +11,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -65,8 +69,10 @@ import coil.compose.AsyncImage
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
+import com.chandyou.tunelyx.model.HapticIntensity
 import com.chandyou.tunelyx.model.SwipeDirection
 import com.chandyou.tunelyx.model.Track
+import com.chandyou.tunelyx.viewmodel.TunelyxHapticStyle
 import com.chandyou.tunelyx.ui.animations.DiscoverTabButton
 import com.chandyou.tunelyx.ui.animations.LibraryTabButton
 import com.chandyou.tunelyx.ui.animations.LikePlayPauseMode
@@ -90,6 +96,7 @@ private enum class DockUpperMode {
  * underneath the nav bar corners), the 66.dp rounded navigation capsule in front, and
  * leaf-scoped drag feedback collection so 120Hz card drags never recompose the entire dock.
  */
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun ImmersiveDock(
     currentTab: MainTab,
@@ -101,12 +108,18 @@ fun ImmersiveDock(
     dragIntensityFlow: StateFlow<Float>? = null,
     canUndo: Boolean,
     isHapticEnabled: Boolean,
+    hapticIntensity: HapticIntensity = HapticIntensity.LITE,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    isPopupOpen: Boolean = false,
+    isAutoScrollEnabled: Boolean = false,
+    onToggleAutoScroll: (() -> Unit)? = null,
     onActionUndo: () -> Unit,
     onActionDislike: () -> Unit,
     onActionSkip: () -> Unit,
     onActionBookmark: () -> Unit,
     onActionLike: () -> Unit,
     onMiniPlayerTogglePlayPause: () -> Unit,
+    onMiniPlayerMetaClick: () -> Unit = onMiniPlayerTogglePlayPause,
     showLabels: Boolean = true,
     modifier: Modifier = Modifier
 ) {
@@ -282,11 +295,14 @@ fun ImmersiveDock(
                                 dragIntensityFlow = dragIntensityFlow,
                                 canUndo = canUndo,
                                 isHapticEnabled = isHapticEnabled,
+                                hapticIntensity = hapticIntensity,
+                                isAutoScrollEnabled = isAutoScrollEnabled,
                                 neutralBtnBg = neutralBtnBg,
                                 neutralTint = neutralTint,
                                 likeBg = likeBg,
                                 outerAlpha = outerAlpha,
                                 outerScale = outerScale,
+                                onToggleAutoScroll = onToggleAutoScroll,
                                 onActionUndo = onActionUndo,
                                 onActionDislike = onActionDislike,
                                 onActionSkip = onActionSkip,
@@ -303,6 +319,8 @@ fun ImmersiveDock(
                                 isDark = colors.isDark,
                                 textPrimary = if (colors.isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A),
                                 textSecondary = if (colors.isDark) Color(0xFFB6C2CF) else Color(0xFF475569),
+                                sharedTransitionScope = sharedTransitionScope,
+                                isPopupOpen = isPopupOpen,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(end = 46.dp)
@@ -310,6 +328,11 @@ fun ImmersiveDock(
                                         alpha = metaProgress
                                         translationX = slideOffsetPx
                                     }
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = onMiniPlayerMetaClick
+                                    )
                             )
                         }
 
@@ -319,6 +342,7 @@ fun ImmersiveDock(
                             isPlaying = isPlaying,
                             hasActiveAudioSession = hasActiveAudioSession,
                             isHapticEnabled = isHapticEnabled,
+                            hapticIntensity = hapticIntensity,
                             reducedMotion = reducedMotion,
                             likeBg = likeBg,
                             likeContent = likeContent,
@@ -451,11 +475,14 @@ private fun ImmersiveDiscoverOuterRow(
     dragIntensityFlow: StateFlow<Float>?,
     canUndo: Boolean,
     isHapticEnabled: Boolean,
+    hapticIntensity: HapticIntensity,
+    isAutoScrollEnabled: Boolean,
     neutralBtnBg: Color,
     neutralTint: Color,
     likeBg: Color,
     outerAlpha: Float,
     outerScale: Float,
+    onToggleAutoScroll: (() -> Unit)?,
     onActionUndo: () -> Unit,
     onActionDislike: () -> Unit,
     onActionSkip: () -> Unit,
@@ -471,6 +498,7 @@ private fun ImmersiveDiscoverOuterRow(
         dragIntensity = dragIntensity,
         canUndo = canUndo,
         isHapticEnabled = isHapticEnabled,
+        hapticIntensity = hapticIntensity,
         neutralButtonBg = neutralBtnBg,
         neutralButtonBorder = Color.Transparent,
         neutralIconTint = neutralTint,
@@ -481,6 +509,8 @@ private fun ImmersiveDiscoverOuterRow(
         showCenterButton = false,
         outerButtonsAlpha = outerAlpha,
         outerButtonsScale = outerScale,
+        isAutoScrollEnabled = isAutoScrollEnabled,
+        onToggleAutoScroll = onToggleAutoScroll,
         onActionUndo = onActionUndo,
         onActionDislike = onActionDislike,
         onActionSkip = onActionSkip,
@@ -496,6 +526,7 @@ private fun ImmersiveSharedPrimaryButton(
     isPlaying: Boolean,
     hasActiveAudioSession: Boolean,
     isHapticEnabled: Boolean,
+    hapticIntensity: HapticIntensity,
     reducedMotion: Boolean,
     likeBg: Color,
     likeContent: Color,
@@ -563,14 +594,10 @@ private fun ImmersiveSharedPrimaryButton(
             isLiked = isLikeDragActive,
             onClick = {
                 if (isPlayerMode) {
-                    if (isHapticEnabled) {
-                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    }
+                    triggerControlHaptic(view, isHapticEnabled, hapticIntensity, TunelyxHapticStyle.CLICK)
                     onMiniPlayerTogglePlayPause()
                 } else if (activeTrack != null) {
-                    if (isHapticEnabled) {
-                        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                    }
+                    triggerControlHaptic(view, isHapticEnabled, hapticIntensity, TunelyxHapticStyle.CONFIRM)
                     onActionLike()
                 }
             },
@@ -586,12 +613,15 @@ private fun ImmersiveSharedPrimaryButton(
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun ImmersiveMiniPlayerMeta(
     track: Track,
     isDark: Boolean,
     textPrimary: Color,
     textSecondary: Color,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    isPopupOpen: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -609,21 +639,40 @@ private fun ImmersiveMiniPlayerMeta(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(Brush.linearGradient(track.coverGradient))
-                .border(0.6.dp, if (isDark) Color(0x30FFFFFF) else Color(0x18000000), RoundedCornerShape(11.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            if (artworkRequest != null) {
-                AsyncImage(
-                    model = artworkRequest,
-                    contentDescription = track.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+        Box(modifier = Modifier.size(40.dp)) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !isPopupOpen,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(120)),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                val artModifier = if (sharedTransitionScope != null) {
+                    with(sharedTransitionScope) {
+                        Modifier.sharedElement(
+                            sharedContentState = rememberSharedContentState(key = "mini_player_art_${track.id}"),
+                            animatedVisibilityScope = this@AnimatedVisibility
+                        )
+                    }
+                } else Modifier
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(artModifier)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(Brush.linearGradient(track.coverGradient))
+                        .border(0.6.dp, if (isDark) Color(0x30FFFFFF) else Color(0x18000000), RoundedCornerShape(11.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (artworkRequest != null) {
+                        AsyncImage(
+                            model = artworkRequest,
+                            contentDescription = track.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
             }
         }
 

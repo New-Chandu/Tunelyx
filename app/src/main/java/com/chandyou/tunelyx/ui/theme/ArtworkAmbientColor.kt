@@ -3,6 +3,7 @@
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.provider.Settings
 import androidx.compose.ui.graphics.Color
@@ -69,14 +70,37 @@ object ArtworkAmbientHelper {
     ): Color? {
         getCachedColor(cacheKey)?.let { return it }
 
+        val bitmapSnapshot = (drawable as? BitmapDrawable)?.bitmap
+        val drawableCopy = if (bitmapSnapshot == null) {
+            drawable.constantState?.newDrawable()?.mutate()
+        } else {
+            null
+        }
+
         val extracted = withContext(Dispatchers.Default) {
             try {
                 val sampleSize = 16
-                val bmp = Bitmap.createBitmap(sampleSize, sampleSize, Bitmap.Config.ARGB_8888)
+                val bmp = if (bitmapSnapshot != null && !bitmapSnapshot.isRecycled) {
+                    val soft = if (bitmapSnapshot.config == Bitmap.Config.HARDWARE) {
+                        bitmapSnapshot.copy(Bitmap.Config.ARGB_8888, false)
+                    } else {
+                        bitmapSnapshot
+                    }
+                    if (soft == null || soft.isRecycled) return@withContext null
+                    try {
+                        Bitmap.createScaledBitmap(soft, sampleSize, sampleSize, true)
+                    } finally {
+                        if (soft !== bitmapSnapshot) soft.recycle()
+                    }
+                } else {
+                    val targetDrawable = drawableCopy ?: return@withContext null
+                    Bitmap.createBitmap(sampleSize, sampleSize, Bitmap.Config.ARGB_8888).also { canvasBmp ->
+                        val canvas = AndroidCanvas(canvasBmp)
+                        targetDrawable.setBounds(0, 0, sampleSize, sampleSize)
+                        targetDrawable.draw(canvas)
+                    }
+                }
                 try {
-                    val canvas = AndroidCanvas(bmp)
-                    drawable.setBounds(0, 0, sampleSize, sampleSize)
-                    drawable.draw(canvas)
 
                     val bucketCount = 12
                     val bucketR = FloatArray(bucketCount)

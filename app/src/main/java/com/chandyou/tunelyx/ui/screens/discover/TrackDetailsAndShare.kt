@@ -31,13 +31,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -59,6 +56,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.chandyou.tunelyx.data.ExternalPlayerHelper
+import com.chandyou.tunelyx.data.InstalledMusicApp
 import com.chandyou.tunelyx.model.Track
 import com.chandyou.tunelyx.ui.theme.ArtworkAmbientHelper
 import com.chandyou.tunelyx.ui.theme.TunelyxIcons
@@ -239,65 +238,61 @@ fun TrackDetailsCardOverlay(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            OutlinedButton(
-                onClick = {
-                    viewModel.seedDiscoverFromTrack(track)
-                    onDismiss()
-                },
-                shape = CircleShape,
-                border = BorderStroke(1.dp, colors.accentGreen),
-                modifier = Modifier.height(38.dp)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = TunelyxIcons.Radio,
-                    contentDescription = null,
-                    tint = colors.accentGreen,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "Seed Radio",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.accentGreen
-                )
+                OutlinedButton(
+                    onClick = {
+                        viewModel.seedDiscoverFromTrack(track)
+                        onDismiss()
+                    },
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, colors.accentGreen),
+                    modifier = Modifier.height(38.dp)
+                ) {
+                    Icon(
+                        imageVector = TunelyxIcons.Radio,
+                        contentDescription = null,
+                        tint = colors.accentGreen,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Seed Radio",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.accentGreen
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { viewModel.setAutoAdvanceEnabled(!isAutoAdvanceEnabled) },
+                    shape = CircleShape,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isAutoAdvanceEnabled) colors.accentGreen else colors.borderSubtle
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (isAutoAdvanceEnabled) colors.accentGreen.copy(alpha = 0.14f) else Color.Transparent
+                    ),
+                    modifier = Modifier.height(38.dp)
+                ) {
+                    Icon(
+                        imageVector = TunelyxIcons.ArrowUp,
+                        contentDescription = null,
+                        tint = if (isAutoAdvanceEnabled) colors.accentGreen else colors.textPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Auto Scroll",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (isAutoAdvanceEnabled) colors.accentGreen else colors.textPrimary
+                    )
+                }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
-            HorizontalDivider(
-                color = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.16f else 0.24f),
-                thickness = 0.6.dp
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { viewModel.setAutoAdvanceEnabled(!isAutoAdvanceEnabled) }
-                    .padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Auto-Advance After Preview",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.textPrimary
-                )
-                Switch(
-                    checked = isAutoAdvanceEnabled,
-                    onCheckedChange = { viewModel.setAutoAdvanceEnabled(it) },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = colors.onAccent,
-                        checkedTrackColor = colors.accentGreen,
-                        checkedBorderColor = colors.accentGreen,
-                        uncheckedThumbColor = colors.textSecondary,
-                        uncheckedTrackColor = colors.bgBase,
-                        uncheckedBorderColor = colors.borderFocus
-                    )
-                )
-            }
-            HorizontalDivider(
-                color = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.16f else 0.24f),
-                thickness = 0.6.dp
-            )
             Spacer(modifier = Modifier.height(14.dp))
 
             FlowRow(
@@ -353,11 +348,38 @@ fun TrackDetailsCardOverlay(
 @Composable
 fun SongSharePopupDialog(
     track: Track,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    preferredExternalPlayerPackage: String? = null,
+    onSetPreferredExternalPlayer: (String?) -> Unit = {}
 ) {
     val context = LocalContext.current
     val colors = TunelyxTheme.colors
     val shareUrl = remember(track.id) { track.platformShareUrl() }
+    val installedMusicApps = remember(context) { ExternalPlayerHelper.detectInstalledMusicApps(context) }
+    val validPreferredOption = remember(preferredExternalPlayerPackage) {
+        ExternalPlayerHelper.findPlayerOption(preferredExternalPlayerPackage)
+    }
+    var showAppChooser by remember { mutableStateOf(false) }
+
+    val handlePlayInApp = {
+        when {
+            validPreferredOption != null -> {
+                ExternalPlayerHelper.launchTrackInApp(context, track, validPreferredOption.packageName)
+                onDismiss()
+            }
+            installedMusicApps.size == 1 -> {
+                ExternalPlayerHelper.launchTrackInApp(context, track, installedMusicApps.first().packageName)
+                onDismiss()
+            }
+            installedMusicApps.isEmpty() -> {
+                ExternalPlayerHelper.openGoogleSearchFallback(context, track)
+                onDismiss()
+            }
+            else -> {
+                showAppChooser = true
+            }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -435,6 +457,56 @@ fun SongSharePopupDialog(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = handlePlayInApp,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.borderSubtle)
+                    ) {
+                        Icon(
+                            imageVector = TunelyxIcons.Play,
+                            contentDescription = null,
+                            tint = colors.accentGreen,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (validPreferredOption != null) {
+                                "Play in ${validPreferredOption.displayName}"
+                            } else {
+                                "Play in App"
+                            },
+                            color = colors.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (validPreferredOption != null && installedMusicApps.size > 1) {
+                        OutlinedButton(
+                            onClick = {
+                                onSetPreferredExternalPlayer(null)
+                                showAppChooser = true
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, colors.borderSubtle)
+                        ) {
+                            Text(
+                                text = "Switch",
+                                color = colors.textSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
@@ -474,6 +546,172 @@ fun SongSharePopupDialog(
                 border = BorderStroke(1.dp, colors.borderSubtle)
             ) {
                 Text("Copy Link", color = colors.textPrimary, fontSize = 13.sp)
+            }
+        }
+    )
+
+    if (showAppChooser && installedMusicApps.isNotEmpty()) {
+        ExternalMusicAppChooserDialog(
+            track = track,
+            apps = installedMusicApps,
+            onDismiss = { showAppChooser = false },
+            onJustOnce = { app ->
+                showAppChooser = false
+                ExternalPlayerHelper.launchTrackInApp(context, track, app.packageName)
+                onDismiss()
+            },
+            onAlways = { app ->
+                showAppChooser = false
+                onSetPreferredExternalPlayer(app.packageName)
+                ExternalPlayerHelper.launchTrackInApp(context, track, app.packageName)
+                onDismiss()
+            }
+        )
+    }
+}
+
+@Composable
+internal fun ExternalMusicAppChooserDialog(
+    track: Track,
+    apps: List<InstalledMusicApp>,
+    onDismiss: () -> Unit,
+    onJustOnce: (InstalledMusicApp) -> Unit,
+    onAlways: (InstalledMusicApp) -> Unit
+) {
+    val colors = TunelyxTheme.colors
+    var selectedPkg by remember(apps, track.id) {
+        val defaultPkg = apps.firstOrNull { app ->
+            app.packageName.contains(
+                when (track.provider) {
+                    com.chandyou.tunelyx.model.MusicProvider.YOUTUBE_MUSIC -> "youtube.music"
+                    com.chandyou.tunelyx.model.MusicProvider.JIOSAAVN -> "jiobeats"
+                    com.chandyou.tunelyx.model.MusicProvider.ITUNES -> "apple"
+                    com.chandyou.tunelyx.model.MusicProvider.AUTO -> "spotify"
+                }
+            )
+        }?.packageName ?: apps.first().packageName
+        mutableStateOf(defaultPkg)
+    }
+    val selectedApp = apps.firstOrNull { it.packageName == selectedPkg } ?: apps.first()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgSurfaceElevated,
+        shape = RoundedCornerShape(22.dp),
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Open with",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        imageVector = TunelyxIcons.Close,
+                        contentDescription = "Close",
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                apps.forEach { app ->
+                    val isSelected = app.packageName == selectedApp.packageName
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (isSelected) colors.accentGreen.copy(alpha = 0.14f)
+                                else if (colors.isDark) Color(0x14FFFFFF) else colors.bgSurface
+                            )
+                            .border(
+                                1.dp,
+                                if (isSelected) colors.accentGreen else colors.borderSubtle,
+                                RoundedCornerShape(12.dp)
+                            )
+                            .clickable { selectedPkg = app.packageName }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        if (app.icon != null) {
+                            AsyncImage(
+                                model = app.icon,
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(colors.accentGreen.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = TunelyxIcons.MusicNote,
+                                    contentDescription = null,
+                                    tint = colors.accentGreen,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = app.displayName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        if (isSelected) {
+                            Icon(
+                                imageVector = TunelyxIcons.Check,
+                                contentDescription = null,
+                                tint = colors.accentGreen,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onAlways(selectedApp) },
+                colors = ButtonDefaults.buttonColors(containerColor = colors.accentGreen),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Always", color = colors.onAccent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = { onJustOnce(selectedApp) },
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, colors.borderSubtle)
+            ) {
+                Text("Just once", color = colors.textPrimary, fontSize = 13.sp)
             }
         }
     )

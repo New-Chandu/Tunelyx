@@ -1,6 +1,7 @@
 ﻿package com.chandyou.tunelyx.viewmodel
 
 import android.app.Application
+import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.lifecycle.AndroidViewModel
@@ -10,6 +11,7 @@ import com.chandyou.tunelyx.audio.AudioPreviewEngine
 import com.chandyou.tunelyx.data.BackupManager
 import com.chandyou.tunelyx.data.ConnectivityObserver
 import com.chandyou.tunelyx.data.LyricsRepository
+import com.chandyou.tunelyx.data.LyricsTranslateTarget
 import com.chandyou.tunelyx.data.MusicApiService
 import com.chandyou.tunelyx.data.RecommendationEngine
 import com.chandyou.tunelyx.data.TasteProfileCalculator
@@ -37,8 +39,11 @@ import com.chandyou.tunelyx.model.Track
 import com.chandyou.tunelyx.model.UserTasteProfile
 import com.chandyou.tunelyx.model.normalizeTrackKey
 import com.chandyou.tunelyx.ui.theme.AccentColorPreset
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +58,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.Writer
+
+enum class TunelyxHapticStyle {
+    TICK,
+    CLICK,
+    CONFIRM,
+    REJECT
+}
 
 class DiscoverViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -193,6 +205,11 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
     private val _isDiscoverTabActive = MutableStateFlow(true)
     private var sleepTimerJob: Job? = null
 
+    private val _totalRuntimeSeconds = MutableStateFlow(prefs.totalRuntimeSeconds)
+    val totalRuntimeSeconds: StateFlow<Long> = _totalRuntimeSeconds.asStateFlow()
+    private var runtimeLastFlushedElapsedMs: Long? = null
+    private var runtimeTickerJob: Job? = null
+
     private val _userName = MutableStateFlow(prefs.userName)
     val userName: StateFlow<String> = _userName.asStateFlow()
 
@@ -263,6 +280,18 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
     private val _isAutoUpdateCheckEnabled = MutableStateFlow(prefs.isAutoUpdateCheckEnabled)
     val isAutoUpdateCheckEnabled: StateFlow<Boolean> = _isAutoUpdateCheckEnabled.asStateFlow()
 
+    private val _preferredExternalPlayerPackage = MutableStateFlow(prefs.preferredExternalPlayerPackage)
+    val preferredExternalPlayerPackage: StateFlow<String?> = _preferredExternalPlayerPackage.asStateFlow()
+
+    private val _lyricsTranslateTarget = MutableStateFlow(prefs.lyricsTranslateTarget)
+    val lyricsTranslateTarget: StateFlow<LyricsTranslateTarget> = _lyricsTranslateTarget.asStateFlow()
+
+    private val deckCacheLock = Any()
+    private val safeBgExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        if (throwable is CancellationException) return@CoroutineExceptionHandler
+        android.util.Log.e("DiscoverViewModel", "Background coroutine error", throwable)
+    }
+
     // Discover Track Search State
     private val _discoverSearch = MutableStateFlow(DiscoverSearchUiState())
     val discoverSearch: StateFlow<DiscoverSearchUiState> = _discoverSearch.asStateFlow()
@@ -275,10 +304,16 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     private var rebuildDeckJob: Job? = null
     private var prefetchJob: Job? = null
+    private var lyricsPrefetchJob: Job? = null
     private var searchJob: Job? = null
     private var searchDebounceJob: Job? = null
     private var updateCheckJob: Job? = null
+    @Volatile
     private var isPrefetching = false
+    @Volatile
+    private var consecutiveEmptyPrefetches = 0
+    private val resolvedSquareArtTrackIds = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val prefetchedLyricsTrackIds = java.util.Collections.synchronizedSet(HashSet<String>())
 
     // Per-filter pagination, session dedup, exhausted queries, and RAM deck cache
     private val pageByDeckKey = mutableMapOf<String, Int>()
@@ -346,113 +381,177 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
             persistResolvedTrackPreview(trackId, resolvedUrl)
         }
         audioEngine.onPreviewLoopCompleted = {
-            if (_sleepTimerOption.value == SleepTimerOption.END_OF_PREVIEW) {
-                sleepTimerJob?.cancel()
-                _sleepTimerOption.value = SleepTimerOption.OFF
-                _sleepTimerRemainingSeconds.value = null
-                audioEngine.pause()
-            } else if (_isAutoAdvanceEnabled.value &&
-                _isDiscoverTabActive.value &&
-                prefs.isFirstBootCompleted &&
-                !_isEditingPreferences.value &&
-                _activeSubScreen.value == ActiveSubScreen.NONE &&
-                !_discoverSearch.value.isOpen &&
-                currentTrack != null
-            ) {
-                onSwipe(SwipeDirection.SKIP_NEUTRAL)
+            viewModelScope.launch(Dispatchers.Main + safeBgExceptionHandler) {
+                if (_sleepTimerOption.value == SleepTimerOption.END_OF_PREVIEW) {
+                    sleepTimerJob?.cancel()
+                    _sleepTimerOption.value = SleepTimerOption.OFF
+                    _sleepTimerRemainingSeconds.value = null
+                    audioEngine.pause()
+                } else if (_isAutoAdvanceEnabled.value &&
+                    _isDiscoverTabActive.value &&
+                    prefs.isFirstBootCompleted &&
+                    !_isEditingPreferences.value &&
+                    _activeSubScreen.value == ActiveSubScreen.NONE &&
+                    !_discoverSearch.value.isOpen &&
+                    currentTrack != null
+                ) {
+                    onSwipe(SwipeDirection.SKIP_NEUTRAL)
+                }
             }
         }
         refreshAudioCacheUsage()
         discordRpcManager.initialize(prefs.discordAccountName, _discordConfig.value)
 
-        viewModelScope.launch {
+        viewModelScope.launch(safeBgExceptionHandler) {
             combine(audioEngine.currentTrack, audioEngine.isPlaying) { track, playing ->
                 track to playing
             }
                 .distinctUntilChanged { old, new -> old.first?.id == new.first?.id && old.second == new.second }
                 .collectLatest { (track, playing) ->
-                    discordRpcManager.updatePlaybackState(track, playing)
+                    try {
+                        discordRpcManager.updatePlaybackState(track, playing)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                    }
                 }
         }
 
         // Hydrate SQLite state off Main thread at startup
-        viewModelScope.launch {
-            val initialKey = deckCacheKey()
-            val hydrated = withContext(Dispatchers.IO) {
-                val saved = prefs.inAppSavedTracks
-                val hist = prefs.savedHistory
-                if (prefs.totalSwipesCount != hist.size) {
-                    prefs.totalSwipesCount = hist.size
+        viewModelScope.launch(safeBgExceptionHandler) {
+            try {
+                val initialKey = deckCacheKey()
+                val hydrated = withContext(Dispatchers.IO) {
+                    val saved = prefs.inAppSavedTracks
+                    val hist = prefs.savedHistory
+                    if (prefs.totalSwipesCount != hist.size) {
+                        prefs.totalSwipesCount = hist.size
+                    }
+                    val persistedRaw = if (prefs.isFirstBootCompleted) prefs.getCachedDeck(initialKey) else emptyList()
+                    Triple(saved, hist, persistedRaw)
                 }
-                val persistedRaw = if (prefs.isFirstBootCompleted) prefs.getCachedDeck(initialKey) else emptyList()
-                Triple(saved, hist, persistedRaw)
-            }
-            _inAppSaved.value = hydrated.first
-            _history.value = hydrated.second
+                _inAppSaved.value = hydrated.first
+                _history.value = hydrated.second
 
-            val filteredDeck = filterEligibleCachedTracks(hydrated.third)
-            if (filteredDeck.isNotEmpty()) {
-                _activeDeck.value = filteredDeck
-                _currentIndex.value = 0
-                _isLoadingDeck.value = false
-                _deckGeneration.value++
-                deckCache[initialKey] = filteredDeck
-                filteredDeck.forEach {
-                    recordSessionSeenKey(normalizeTrackKey(it.title, it.artist, it.album))
+                val filteredDeck = filterEligibleCachedTracks(hydrated.third)
+                if (filteredDeck.isNotEmpty()) {
+                    _activeDeck.value = filteredDeck
+                    _currentIndex.value = 0
+                    _isLoadingDeck.value = false
+                    _deckGeneration.value++
+                    synchronized(deckCacheLock) { deckCache[initialKey] = filteredDeck }
+                    filteredDeck.forEach {
+                        recordSessionSeenKey(normalizeTrackKey(it.title, it.artist, it.album))
+                    }
+                    filteredDeck.firstOrNull()?.let { audioEngine.playTrack(it) }
+                    ensurePrefetchIfNeeded()
+                    prewarmSecondaryGenresInBackground()
+                } else if (prefs.isFirstBootCompleted) {
+                    rebuildDeck()
+                } else {
+                    _isLoadingDeck.value = false
                 }
-                filteredDeck.firstOrNull()?.let { audioEngine.playTrack(it) }
-                ensurePrefetchIfNeeded()
-                prewarmSecondaryGenresInBackground()
-            } else if (prefs.isFirstBootCompleted) {
-                rebuildDeck()
-            } else {
-                _isLoadingDeck.value = false
-            }
 
-            if (_isAutoUpdateCheckEnabled.value) {
-                checkForUpdates()
+                if (_isAutoUpdateCheckEnabled.value) {
+                    checkForUpdates()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                _isLoadingDeck.value = false
             }
         }
 
         // Predictive multi-card prefetching once active card audio is ready
-        viewModelScope.launch {
+        viewModelScope.launch(safeBgExceptionHandler) {
             audioEngine.isAudioReady.collect { ready ->
                 if (ready) {
-                    val allowPrewarm = when (_preloadMode.value) {
-                        PreloadMode.ALWAYS -> true
-                        PreloadMode.WIFI_ONLY -> connectivityObserver.isUnmeteredWifi()
-                        PreloadMode.OFF -> false
-                    }
-                    val upcoming = _activeDeck.value.drop(_currentIndex.value + 1).take(3)
-                    audioEngine.prewarmTracks(upcoming, allowPrewarm = allowPrewarm)
+                    prewarmUpcomingAudioIfReady()
                 }
             }
         }
 
-        // Fetch lyrics only for the currently active front card track
-        viewModelScope.launch {
-            combine(_activeDeck, _currentIndex) { deck, idx ->
-                deck.getOrNull(idx)
+        // Automatically resolve 1:1 square artwork for YTM tracks on front & next 2 upcoming cards
+        viewModelScope.launch(safeBgExceptionHandler) {
+            combine(_activeDeck, _currentIndex, audioEngine.currentTrack) { deck, idx, playing ->
+                val window = buildList {
+                    playing?.let { add(it) }
+                    for (offset in 0..2) {
+                        deck.getOrNull(idx + offset)?.let { add(it) }
+                    }
+                }.distinctBy { it.id }
+                window
+            }.collectLatest { candidates ->
+                for (cand in candidates) {
+                    if (!YouTubeMusicProvider.needsSquareArtworkFallback(cand)) continue
+                    if (!resolvedSquareArtTrackIds.add(cand.id)) continue
+                    val squareUrl = runCatching {
+                        withContext(Dispatchers.IO) { YouTubeMusicProvider.resolveSquareArtworkUrl(cand) }
+                    }.getOrNull()
+                    if (!squareUrl.isNullOrBlank()) {
+                        applyResolvedSquareArtwork(cand.id, squareUrl)
+                    }
+                }
             }
-                .distinctUntilChanged { old, new -> old?.id == new?.id }
-                .collectLatest { frontTrack ->
-                    if (frontTrack == null) {
+        }
+
+        // Fetch synced lyrics for the active playing track (Discover, Search, or Library)
+        viewModelScope.launch(safeBgExceptionHandler) {
+            combine(
+                audioEngine.currentTrack,
+                _activeDeck,
+                _currentIndex,
+                audioEngine.resolvedAudioDurationSec
+            ) { playing, deck, idx, resolvedDur ->
+                val raw = playing ?: deck.getOrNull(idx)
+                if (raw != null && resolvedDur > 0 && raw.durationSeconds <= 0) {
+                    raw.copy(durationSeconds = resolvedDur)
+                } else {
+                    raw
+                }
+            }
+                .distinctUntilChanged { old, new ->
+                    old?.id == new?.id && old?.durationSeconds == new?.durationSeconds
+                }
+                .collectLatest { activeTrack ->
+                    if (activeTrack == null) {
                         _currentTrackLyrics.value = null
                         _isLoadingCurrentLyrics.value = false
                         return@collectLatest
                     }
-                    val cached = LyricsRepository.getCachedLyrics(frontTrack.id)
-                    if (cached != null) {
+                    val cached = LyricsRepository.getCachedLyrics(activeTrack.id)
+                    val cacheMismatchOnKnownDur = cached != null &&
+                        cached.sourceDurationSeconds > 35 &&
+                        activeTrack.durationSeconds > 35 &&
+                        kotlin.math.abs(cached.sourceDurationSeconds - activeTrack.durationSeconds) > 12
+                    if (cached != null && !cacheMismatchOnKnownDur) {
                         _currentTrackLyrics.value = cached
                         _isLoadingCurrentLyrics.value = false
                         return@collectLatest
                     }
                     _currentTrackLyrics.value = null
                     _isLoadingCurrentLyrics.value = true
-                    val fetched = LyricsRepository.getLyricsForTrack(frontTrack)
-                    if (_activeDeck.value.getOrNull(_currentIndex.value)?.id == frontTrack.id) {
-                        _currentTrackLyrics.value = fetched
-                        _isLoadingCurrentLyrics.value = false
+                    try {
+                        val fetched = LyricsRepository.getLyricsForTrack(activeTrack)
+                        val latestId = audioEngine.currentTrack.value?.id
+                            ?: _activeDeck.value.getOrNull(_currentIndex.value)?.id
+                        if (latestId == activeTrack.id) {
+                            _currentTrackLyrics.value = fetched
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        val latestId = audioEngine.currentTrack.value?.id
+                            ?: _activeDeck.value.getOrNull(_currentIndex.value)?.id
+                        if (latestId == activeTrack.id) {
+                            _currentTrackLyrics.value = null
+                        }
+                    } finally {
+                        val latestId = audioEngine.currentTrack.value?.id
+                            ?: _activeDeck.value.getOrNull(_currentIndex.value)?.id
+                        if (latestId == activeTrack.id) {
+                            _isLoadingCurrentLyrics.value = false
+                        }
                     }
                 }
         }
@@ -489,17 +588,17 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     private fun prewarmSecondaryGenresInBackground() {
         // Hydrate up to 2 saved genre decks from SQLite cache only; avoid speculative API requests on boot
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + safeBgExceptionHandler) {
             val provider = _musicProvider.value
             val topGenres = _availableDiscoverGenres.value.take(2)
             for (genre in topGenres) {
                 val cacheKey = deckCacheKey(provider, genre)
-                val alreadyCached = withContext(Dispatchers.Main) { !deckCache[cacheKey].isNullOrEmpty() }
+                val alreadyCached = synchronized(deckCacheLock) { !deckCache[cacheKey].isNullOrEmpty() }
                 if (alreadyCached) continue
 
                 val persisted = filterEligibleCachedTracks(prefs.getCachedDeck(cacheKey))
                 if (persisted.isNotEmpty()) {
-                    withContext(Dispatchers.Main) { deckCache[cacheKey] = persisted }
+                    synchronized(deckCacheLock) { deckCache[cacheKey] = persisted }
                     persisted.forEach {
                         recordSessionSeenKey(normalizeTrackKey(it.title, it.artist, it.album))
                     }
@@ -569,6 +668,80 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         pageByDeckKey.clear()
     }
 
+    @Synchronized
+    private fun clearExhaustedQueryTerms() {
+        exhaustedQueryTerms.clear()
+    }
+
+    @Synchronized
+    private fun trimOldestSessionSeenKeys(keepFraction: Float = 0.5f) {
+        if (sessionSeenTrackKeys.isEmpty()) return
+        val keepCount = (sessionSeenTrackKeys.size * keepFraction).toInt().coerceAtLeast(10)
+        val dropCount = (sessionSeenTrackKeys.size - keepCount).coerceAtLeast(0)
+        val iterator = sessionSeenTrackKeys.iterator()
+        repeat(dropCount) {
+            if (iterator.hasNext()) {
+                iterator.next()
+                iterator.remove()
+            }
+        }
+    }
+
+    private fun prewarmUpcomingAudioIfReady() {
+        val allowPrewarm = when (_preloadMode.value) {
+            PreloadMode.ALWAYS -> true
+            PreloadMode.WIFI_ONLY -> connectivityObserver.isUnmeteredWifi()
+            PreloadMode.OFF -> false
+        }
+        val upcoming = _activeDeck.value.drop(_currentIndex.value + 1).take(3)
+        if (upcoming.isNotEmpty()) {
+            audioEngine.prewarmTracks(upcoming, allowPrewarm = allowPrewarm)
+            prefetchUpcomingLyrics(upcoming, allowPrewarm)
+        }
+    }
+
+    private fun prefetchUpcomingLyrics(upcoming: List<Track>, allowPrewarm: Boolean) {
+        if (!allowPrewarm || upcoming.isEmpty() || !connectivityObserver.checkCurrentlyOnline()) return
+        val targets = upcoming.filter { track ->
+            LyricsRepository.getCachedLyrics(track.id) == null &&
+                prefetchedLyricsTrackIds.add(track.id)
+        }
+        if (targets.isEmpty()) return
+        lyricsPrefetchJob?.cancel()
+        lyricsPrefetchJob = viewModelScope.launch(Dispatchers.IO + safeBgExceptionHandler) {
+            for (cand in targets) {
+                if (!isActive) break
+                runCatching { LyricsRepository.getLyricsForTrack(cand) }
+            }
+        }
+    }
+
+    private fun applyResolvedSquareArtwork(trackId: String, squareUrl: String) {
+        audioEngine.updateActiveTrackArtwork(trackId, squareUrl)
+        val currentDeck = _activeDeck.value
+        if (currentDeck.any { it.id == trackId && it.artworkUrl != squareUrl }) {
+            _activeDeck.value = currentDeck.map { if (it.id == trackId) it.copy(artworkUrl = squareUrl) else it }
+        }
+        synchronized(deckCacheLock) {
+            deckCache.keys.toList().forEach { k ->
+                val list = deckCache[k] ?: return@forEach
+                if (list.any { it.id == trackId && it.artworkUrl != squareUrl }) {
+                    deckCache[k] = list.map { if (it.id == trackId) it.copy(artworkUrl = squareUrl) else it }
+                }
+            }
+        }
+        val currentSaved = _inAppSaved.value
+        if (currentSaved.any { it.id == trackId && it.artworkUrl != squareUrl }) {
+            val updatedList = currentSaved.map { if (it.id == trackId) it.copy(artworkUrl = squareUrl) else it }
+            _inAppSaved.value = updatedList
+            updatedList.firstOrNull { it.id == trackId }?.let { updatedTrack ->
+                viewModelScope.launch(Dispatchers.IO + safeBgExceptionHandler) {
+                    runCatching { prefs.addSavedTrack(updatedTrack) }
+                }
+            }
+        }
+    }
+
     private fun deckCacheKey(
         provider: MusicProvider = _musicProvider.value,
         genre: Genre? = _selectedDiscoverGenre.value,
@@ -586,10 +759,10 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun invalidateDeckCaches() {
-        deckCache.clear()
+        synchronized(deckCacheLock) { deckCache.clear() }
         swipeUndoStack.clear()
         _canUndoSwipe.value = false
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + safeBgExceptionHandler) {
             prefs.clearCachedDeck()
         }
     }
@@ -608,9 +781,11 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
             swipeUndoStack.addAll(updated)
             _canUndoSwipe.value = swipeUndoStack.isNotEmpty()
         }
-        if (deckCache.size > 4) {
-            val keysToEvict = deckCache.keys.filter { it != activeKey }.take(deckCache.size - 4)
-            keysToEvict.forEach { deckCache.remove(it) }
+        synchronized(deckCacheLock) {
+            if (deckCache.size > 4) {
+                val keysToEvict = deckCache.keys.filter { it != activeKey }.take(deckCache.size - 4)
+                keysToEvict.forEach { deckCache.remove(it) }
+            }
         }
     }
 
@@ -647,10 +822,6 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     fun consumeDeckEntranceAnimation() {
         _shouldAnimateDeckEntrance.value = false
-    }
-
-    fun triggerDeckEntranceAnimation() {
-        _shouldAnimateDeckEntrance.value = true
     }
 
     fun updateDeckDragFeedback(direction: SwipeDirection?, intensity: Float) {
@@ -757,8 +928,37 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun flushForegroundRuntimeDelta(nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()) {
+        val last = runtimeLastFlushedElapsedMs ?: return
+        val deltaSec = (nowElapsedMs - last) / 1000L
+        if (deltaSec > 0L) {
+            runtimeLastFlushedElapsedMs = last + (deltaSec * 1000L)
+            val updated = _totalRuntimeSeconds.value + deltaSec
+            _totalRuntimeSeconds.value = updated
+            prefs.totalRuntimeSeconds = updated
+        }
+    }
+
     fun setDiscordForegroundActive(active: Boolean) {
         discordRpcManager.setForegroundActive(active)
+        if (active) {
+            if (runtimeLastFlushedElapsedMs == null) {
+                runtimeLastFlushedElapsedMs = android.os.SystemClock.elapsedRealtime()
+            }
+            if (runtimeTickerJob?.isActive != true) {
+                runtimeTickerJob = viewModelScope.launch {
+                    while (isActive) {
+                        delay(10_000L)
+                        flushForegroundRuntimeDelta()
+                    }
+                }
+            }
+        } else {
+            flushForegroundRuntimeDelta()
+            runtimeTickerJob?.cancel()
+            runtimeTickerJob = null
+            runtimeLastFlushedElapsedMs = null
+        }
     }
 
     fun setDiscordRpcEnabled(enabled: Boolean) {
@@ -844,12 +1044,40 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun performHaptic(view: View, isStrong: Boolean = false) {
+        performHaptic(
+            view = view,
+            style = if (isStrong) TunelyxHapticStyle.CONFIRM else TunelyxHapticStyle.CLICK
+        )
+    }
+
+    fun performHaptic(view: View, style: TunelyxHapticStyle) {
         if (!_isHapticEnabled.value) return
         val constant = when (_hapticIntensity.value) {
-            HapticIntensity.LITE -> if (isStrong) HapticFeedbackConstants.KEYBOARD_TAP else HapticFeedbackConstants.CLOCK_TICK
-            HapticIntensity.NORMAL -> if (isStrong) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.KEYBOARD_TAP
+            HapticIntensity.LITE -> when (style) {
+                TunelyxHapticStyle.TICK, TunelyxHapticStyle.CLICK -> HapticFeedbackConstants.CLOCK_TICK
+                TunelyxHapticStyle.CONFIRM, TunelyxHapticStyle.REJECT -> HapticFeedbackConstants.KEYBOARD_TAP
+            }
+            HapticIntensity.NORMAL -> when (style) {
+                TunelyxHapticStyle.TICK -> HapticFeedbackConstants.CLOCK_TICK
+                TunelyxHapticStyle.CLICK -> HapticFeedbackConstants.KEYBOARD_TAP
+                TunelyxHapticStyle.CONFIRM -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    HapticFeedbackConstants.CONFIRM
+                } else {
+                    HapticFeedbackConstants.KEYBOARD_TAP
+                }
+                TunelyxHapticStyle.REJECT -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    HapticFeedbackConstants.REJECT
+                } else {
+                    HapticFeedbackConstants.LONG_PRESS
+                }
+            }
         }
         view.performHapticFeedback(constant)
+    }
+
+    fun setLyricsTranslateTarget(target: LyricsTranslateTarget) {
+        prefs.lyricsTranslateTarget = target
+        _lyricsTranslateTarget.value = target
     }
 
     fun setCardMode(isImmersive: Boolean) {
@@ -881,9 +1109,10 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         _activeSubScreen.value = ActiveSubScreen.SETTINGS
     }
 
-    fun openPreferencesEditor() {
-        _activeSubScreen.value = ActiveSubScreen.NONE
-        _isEditingPreferences.value = true
+    fun setPreferredExternalPlayerPackage(packageName: String?) {
+        val clean = packageName?.takeIf { it.isNotBlank() }
+        prefs.preferredExternalPlayerPackage = clean
+        _preferredExternalPlayerPackage.value = clean
     }
 
     fun closePreferencesEditor() {
@@ -1021,11 +1250,12 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         rebuildDeckJob?.cancel()
         prefetchJob?.cancel()
         isPrefetching = false
+        consecutiveEmptyPrefetches = 0
         audioEngine.stop()
 
         val activeProvider = _musicProvider.value
         val cacheKey = deckCacheKey(activeProvider, genre, seedArtist = null)
-        val memSnapshot = deckCache[cacheKey]
+        val memSnapshot = synchronized(deckCacheLock) { deckCache[cacheKey] }
         if (!memSnapshot.isNullOrEmpty()) {
             val fastFiltered = filterEligibleCachedTracks(memSnapshot)
             if (fastFiltered.isNotEmpty()) {
@@ -1040,25 +1270,31 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
             }
         }
 
-        rebuildDeckJob = viewModelScope.launch {
+        rebuildDeckJob = viewModelScope.launch(safeBgExceptionHandler) {
             _isLoadingDeck.value = true
-            val diskFiltered = withContext(Dispatchers.IO) {
-                val diskRaw = prefs.getCachedDeck(cacheKey)
-                filterEligibleCachedTracks(diskRaw)
-            }
-            if (!coroutineContext.isActive || deckCacheKey() != cacheKey) return@launch
+            try {
+                val diskFiltered = withContext(Dispatchers.IO) {
+                    val diskRaw = prefs.getCachedDeck(cacheKey)
+                    filterEligibleCachedTracks(diskRaw)
+                }
+                if (!coroutineContext.isActive || deckCacheKey() != cacheKey) return@launch
 
-            if (diskFiltered.isNotEmpty()) {
-                deckCache[cacheKey] = diskFiltered
-                _activeDeck.value = diskFiltered
-                _currentIndex.value = 0
+                if (diskFiltered.isNotEmpty()) {
+                    synchronized(deckCacheLock) { deckCache[cacheKey] = diskFiltered }
+                    _activeDeck.value = diskFiltered
+                    _currentIndex.value = 0
+                    _isLoadingDeck.value = false
+                    _apiErrorMessage.value = null
+                    _deckGeneration.value++
+                    diskFiltered.firstOrNull()?.let { audioEngine.playTrack(it) }
+                    ensurePrefetchIfNeeded()
+                } else {
+                    executeRebuildDeck()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
                 _isLoadingDeck.value = false
-                _apiErrorMessage.value = null
-                _deckGeneration.value++
-                diskFiltered.firstOrNull()?.let { audioEngine.playTrack(it) }
-                ensurePrefetchIfNeeded()
-            } else {
-                executeRebuildDeck()
             }
         }
     }
@@ -1199,8 +1435,9 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         rebuildDeckJob?.cancel()
         prefetchJob?.cancel()
         isPrefetching = false
+        consecutiveEmptyPrefetches = 0
         _shouldAnimateDeckEntrance.value = true
-        rebuildDeckJob = viewModelScope.launch {
+        rebuildDeckJob = viewModelScope.launch(safeBgExceptionHandler) {
             executeRebuildDeck()
         }
     }
@@ -1210,92 +1447,69 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         _apiErrorMessage.value = null
         _networkWarning.value = null
         audioEngine.clearStreamingError()
-
-        val currentAffinity = _affinityMap.value.toMutableMap()
-        recommendationEngine.applyPassiveDecay(currentAffinity, _history.value)
-        if (currentAffinity != _affinityMap.value) {
-            _affinityMap.value = currentAffinity
-            withContext(Dispatchers.IO) {
-                prefs.savedAffinityMap = currentAffinity
-            }
-        }
-
-        val isColdStart = prefs.totalSwipesCount < 5
-        val activeProvider = _musicProvider.value
-        val queryGenre = _selectedDiscoverGenre.value
-        val activeSeed = _activeArtistSeed.value
-        val activeKey = deckCacheKey(activeProvider, queryGenre, activeSeed)
-        val isItunes = activeProvider == MusicProvider.ITUNES
-
-        val secondaryGenre = if (queryGenre == null && activeSeed == null) {
-            _affinityMap.value.entries
-                .sortedByDescending { it.value }
-                .firstOrNull { _availableDiscoverGenres.value.contains(it.key) }?.key
-        } else null
-
-        var rankedDeck = emptyList<Track>()
-        var lastErrorMsg: String? = null
-        val maxAttempts = 3
-
-        for (attempt in 1..maxAttempts) {
-            if (!currentCoroutineContext().isActive || deckCacheKey() != activeKey) return
-            if (!connectivityObserver.checkCurrentlyOnline()) {
-                lastErrorMsg = "You're offline. Songs will load automatically once internet returns."
-                break
-            }
-
-            val currentPage = nextPageForKey(activeKey)
-            val exclusionFilter = recommendationEngine.buildDiscoveryExclusionFilter(
-                history = _history.value,
-                exhaustedQueryTerms = getExhaustedQueryTermsSnapshot()
-            )
-            val preferredArtists = if (activeSeed == null) {
-                recommendationEngine.getTopLikedArtists(4)
-            } else {
-                emptyList()
-            }
-            val languageAffinitySnapshot = recommendationEngine.getLanguageAffinitiesSnapshot()
-            val styleAffinitySnapshot = recommendationEngine.getStyleAffinitiesSnapshot()
-            val primaryResult = withContext(Dispatchers.IO) {
-                MusicApiService.fetchTracksWithStatus(
-                    genre = queryGenre,
-                    languages = _songLanguages.value,
-                    provider = activeProvider,
-                    limit = if (isItunes) 35 else 25,
-                    isColdStart = isColdStart,
-                    artistSeed = activeSeed,
-                    page = currentPage,
-                    exclusionFilter = exclusionFilter,
-                    preferredArtists = preferredArtists,
-                    languageAffinities = languageAffinitySnapshot,
-                    styleAffinities = styleAffinitySnapshot
-                )
-            }
-            if (!currentCoroutineContext().isActive || deckCacheKey() != activeKey) return
-
-            if (primaryResult.filteredRatio >= 0.75f) {
-                recordExhaustedQueryTerm(primaryResult.queryTermUsed)
-            }
-
-            val isRateLimitedPrimary = primaryResult.errorMessage?.contains("rate limit", ignoreCase = true) == true ||
-                primaryResult.errorMessage?.contains("cooldown", ignoreCase = true) == true
-
-            // Fetch secondary genre sequentially ONLY when primary returns too few usable tracks
-            val secondaryResult = if (!isItunes &&
-                !isRateLimitedPrimary &&
-                secondaryGenre != null &&
-                attempt == 1 &&
-                primaryResult.tracks.size < 8 &&
-                connectivityObserver.checkCurrentlyOnline()
-            ) {
+        try {
+            val currentAffinity = _affinityMap.value.toMutableMap()
+            recommendationEngine.applyPassiveDecay(currentAffinity, _history.value)
+            if (currentAffinity != _affinityMap.value) {
+                _affinityMap.value = currentAffinity
                 withContext(Dispatchers.IO) {
+                    prefs.savedAffinityMap = currentAffinity
+                }
+            }
+
+            val isColdStart = prefs.totalSwipesCount < 5
+            val activeProvider = _musicProvider.value
+            val queryGenre = _selectedDiscoverGenre.value
+            val activeSeed = _activeArtistSeed.value
+            val activeKey = deckCacheKey(activeProvider, queryGenre, activeSeed)
+            val isItunes = activeProvider == MusicProvider.ITUNES
+
+            val secondaryGenre = if (queryGenre == null && activeSeed == null) {
+                val avail = _availableDiscoverGenres.value
+                val ranked = _affinityMap.value.entries
+                    .sortedByDescending { it.value }
+                    .map { it.key }
+                    .filter { avail.contains(it) }
+                    .ifEmpty { avail }
+                ranked.firstOrNull()
+            } else null
+
+            var rankedDeck = emptyList<Track>()
+            var lastErrorMsg: String? = null
+            val maxAttempts = 3
+
+            for (attempt in 1..maxAttempts) {
+                if (!currentCoroutineContext().isActive || deckCacheKey() != activeKey) return
+                if (!connectivityObserver.checkCurrentlyOnline()) {
+                    lastErrorMsg = "You're offline. Songs will load automatically once internet returns."
+                    break
+                }
+
+                if (attempt == maxAttempts) {
+                    clearExhaustedQueryTerms()
+                }
+                val currentPage = nextPageForKey(activeKey)
+                val exclusionFilter = recommendationEngine.buildDiscoveryExclusionFilter(
+                    history = _history.value,
+                    exhaustedQueryTerms = getExhaustedQueryTermsSnapshot()
+                )
+                val preferredArtists = if (activeSeed == null) {
+                    recommendationEngine.getTopLikedArtists(4)
+                } else {
+                    emptyList()
+                }
+                val languageAffinitySnapshot = recommendationEngine.getLanguageAffinitiesSnapshot()
+                val styleAffinitySnapshot = recommendationEngine.getStyleAffinitiesSnapshot()
+
+                // When "All" is selected, blend both general and category-specific queries so "All" stays populated
+                val primaryResult = withContext(Dispatchers.IO) {
                     MusicApiService.fetchTracksWithStatus(
-                        genre = secondaryGenre,
+                        genre = queryGenre,
                         languages = _songLanguages.value,
                         provider = activeProvider,
-                        limit = 15,
-                        isColdStart = false,
-                        artistSeed = null,
+                        limit = if (isItunes) 35 else 25,
+                        isColdStart = isColdStart,
+                        artistSeed = activeSeed,
                         page = currentPage,
                         exclusionFilter = exclusionFilter,
                         preferredArtists = preferredArtists,
@@ -1303,69 +1517,110 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                         styleAffinities = styleAffinitySnapshot
                     )
                 }
-            } else null
+                if (!currentCoroutineContext().isActive || deckCacheKey() != activeKey) return
 
-            if (!currentCoroutineContext().isActive || deckCacheKey() != activeKey) return
-
-            val warning = primaryResult.warningMessage ?: secondaryResult?.warningMessage
-            if (warning != null) _networkWarning.value = warning
-            val primaryError = primaryResult.errorMessage ?: secondaryResult?.errorMessage
-            if (primaryError != null) lastErrorMsg = primaryError
-
-            val seenSnapshot = getSessionSeenKeysSnapshot()
-            val totalSwipesSnapshot = prefs.totalSwipesCount
-            val onboardingGenresSnapshot = prefs.selectedGenres
-            val built = withContext(Dispatchers.Default) {
-                val rawCandidates = primaryResult.tracks + (secondaryResult?.tracks ?: emptyList())
-                val allCandidates = mutableListOf<Track>()
-                val seenFingerprints = mutableListOf<SongFingerprint>()
-                for (cand in rawCandidates) {
-                    val key = normalizeTrackKey(cand.title, cand.artist, cand.album)
-                    if (seenSnapshot.contains(key)) continue
-                    val fp = SongFingerprint.from(cand)
-                    if (seenFingerprints.none { it.matches(fp) }) {
-                        allCandidates.add(cand)
-                        seenFingerprints.add(fp)
-                    }
+                if (primaryResult.filteredRatio >= 0.75f && queryGenre != null) {
+                    recordExhaustedQueryTerm(primaryResult.queryTermUsed)
                 }
 
-                val finalPool = if (allCandidates.isNotEmpty()) allCandidates else rawCandidates.distinctBy { it.id }
-                if (finalPool.isEmpty()) return@withContext emptyList<Track>()
+                val isRateLimitedPrimary = primaryResult.errorMessage?.contains("rate limit", ignoreCase = true) == true ||
+                    primaryResult.errorMessage?.contains("cooldown", ignoreCase = true) == true
 
-                recommendationEngine.buildDeck(
-                    candidates = finalPool,
-                    history = _history.value,
-                    selectedLanguages = _songLanguages.value,
-                    genreAffinityMap = _affinityMap.value,
-                    targetSize = 25,
-                    totalSwipes = totalSwipesSnapshot,
-                    languageAffinityMap = languageAffinitySnapshot,
-                    styleAffinityMap = styleAffinitySnapshot,
-                    onboardingGenres = onboardingGenresSnapshot
-                )
-            }
+                val categoryGenreForAll = if (queryGenre == null && activeSeed == null) {
+                    val avail = _availableDiscoverGenres.value
+                    val ranked = _affinityMap.value.entries
+                        .sortedByDescending { it.value }
+                        .map { it.key }
+                        .filter { avail.contains(it) }
+                        .ifEmpty { avail }
+                    ranked.getOrNull((currentPage - 1) % ranked.size.coerceAtLeast(1)) ?: secondaryGenre
+                } else null
 
-            if (built.isNotEmpty()) {
-                rankedDeck = built
-                _networkWarning.value = warning
-                break
-            }
+                val shouldFetchCategory = !isRateLimitedPrimary &&
+                    connectivityObserver.checkCurrentlyOnline() &&
+                    ((categoryGenreForAll != null && (!isItunes || primaryResult.tracks.size < 10)) ||
+                        (!isItunes && secondaryGenre != null && attempt == 1 && primaryResult.tracks.size < 10))
 
-            val isRateLimited = isRateLimitedPrimary ||
-                lastErrorMsg?.contains("rate limit", ignoreCase = true) == true ||
-                lastErrorMsg?.contains("cooldown", ignoreCase = true) == true
-            if (isRateLimited) {
-                _networkWarning.value = lastErrorMsg
-                break
-            }
+                val supplementalGenre = categoryGenreForAll ?: secondaryGenre
+                val secondaryResult = if (shouldFetchCategory && supplementalGenre != null) {
+                    withContext(Dispatchers.IO) {
+                        MusicApiService.fetchTracksWithStatus(
+                            genre = supplementalGenre,
+                            languages = _songLanguages.value,
+                            provider = activeProvider,
+                            limit = 18,
+                            isColdStart = false,
+                            artistSeed = null,
+                            page = currentPage,
+                            exclusionFilter = exclusionFilter,
+                            preferredArtists = preferredArtists,
+                            languageAffinities = languageAffinitySnapshot,
+                            styleAffinities = styleAffinitySnapshot
+                        )
+                    }
+                } else null
 
-            if (attempt < maxAttempts) {
-                _networkWarning.value = lastErrorMsg
-                    ?: "Searching ${activeSeed ?: queryGenre?.displayName ?: activeProvider.displayName}..."
-                val retryDelayMs = if (attempt == 1) 1500L else 2800L
-                delay(retryDelayMs)
+                if (!currentCoroutineContext().isActive || deckCacheKey() != activeKey) return
+
+                val warning = primaryResult.warningMessage ?: secondaryResult?.warningMessage
+                if (warning != null) _networkWarning.value = warning
+                val primaryError = primaryResult.errorMessage ?: secondaryResult?.errorMessage
+                if (primaryError != null) lastErrorMsg = primaryError
+
+                val seenSnapshot = getSessionSeenKeysSnapshot()
+                val totalSwipesSnapshot = prefs.totalSwipesCount
+                val onboardingGenresSnapshot = prefs.selectedGenres
+                val built = withContext(Dispatchers.Default) {
+                    val rawCandidates = primaryResult.tracks + (secondaryResult?.tracks ?: emptyList())
+                    val allCandidates = mutableListOf<Track>()
+                    val seenFingerprints = mutableListOf<SongFingerprint>()
+                    for (cand in rawCandidates) {
+                        val key = normalizeTrackKey(cand.title, cand.artist, cand.album)
+                        if (seenSnapshot.contains(key)) continue
+                        val fp = SongFingerprint.from(cand)
+                        if (seenFingerprints.none { it.matches(fp) }) {
+                            allCandidates.add(cand)
+                            seenFingerprints.add(fp)
+                        }
+                    }
+
+                    val finalPool = if (allCandidates.isNotEmpty()) allCandidates else rawCandidates.distinctBy { it.id }
+                    if (finalPool.isEmpty()) return@withContext emptyList<Track>()
+
+                    recommendationEngine.buildDeck(
+                        candidates = finalPool,
+                        history = _history.value,
+                        selectedLanguages = _songLanguages.value,
+                        genreAffinityMap = _affinityMap.value,
+                        targetSize = 25,
+                        totalSwipes = totalSwipesSnapshot,
+                        languageAffinityMap = languageAffinitySnapshot,
+                        styleAffinityMap = styleAffinitySnapshot,
+                        onboardingGenres = onboardingGenresSnapshot
+                    )
+                }
+
+                if (built.isNotEmpty()) {
+                    rankedDeck = built
+                    _networkWarning.value = warning
+                    break
+                }
+
+                val isRateLimited = isRateLimitedPrimary ||
+                    lastErrorMsg?.contains("rate limit", ignoreCase = true) == true ||
+                    lastErrorMsg?.contains("cooldown", ignoreCase = true) == true
+                if (isRateLimited) {
+                    _networkWarning.value = lastErrorMsg
+                    break
+                }
+
+                if (attempt < maxAttempts) {
+                    _networkWarning.value = lastErrorMsg
+                        ?: "Searching ${activeSeed ?: queryGenre?.displayName ?: activeProvider.displayName}..."
+                    val retryDelayMs = if (attempt == 1) 1200L else 2200L
+                    delay(retryDelayMs)
+                }
             }
-        }
 
         if (!currentCoroutineContext().isActive || deckCacheKey() != activeKey) return
 
@@ -1379,27 +1634,35 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
-        swipeUndoStack.clear()
-        _canUndoSwipe.value = false
-        for (track in rankedDeck) {
-            recordSessionSeenKey(normalizeTrackKey(track.title, track.artist, track.album))
+            swipeUndoStack.clear()
+            _canUndoSwipe.value = false
+            for (track in rankedDeck) {
+                recordSessionSeenKey(normalizeTrackKey(track.title, track.artist, track.album))
+            }
+            synchronized(deckCacheLock) { deckCache[activeKey] = rankedDeck }
+
+            _activeDeck.value = rankedDeck
+            _currentIndex.value = 0
+            _isLoadingDeck.value = false
+            _deckGeneration.value++
+            persistRemainingDeck(activeKey)
+
+            val firstTrack = rankedDeck.firstOrNull()
+            if (firstTrack != null) {
+                audioEngine.playTrack(firstTrack)
+                prewarmUpcomingAudioIfReady()
+            } else {
+                audioEngine.stop()
+            }
+
+            ensurePrefetchIfNeeded()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            _apiErrorMessage.value = _apiErrorMessage.value ?: "Unable to load songs right now. Please tap Retry."
+        } finally {
+            _isLoadingDeck.value = false
         }
-        deckCache[activeKey] = rankedDeck
-
-        _activeDeck.value = rankedDeck
-        _currentIndex.value = 0
-        _isLoadingDeck.value = false
-        _deckGeneration.value++
-        persistRemainingDeck(activeKey)
-
-        val firstTrack = rankedDeck.firstOrNull()
-        if (firstTrack != null) {
-            audioEngine.playTrack(firstTrack)
-        } else {
-            audioEngine.stop()
-        }
-
-        ensurePrefetchIfNeeded()
     }
 
     fun onSwipe(direction: SwipeDirection) {
@@ -1457,11 +1720,14 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
             savedTrackToPersist = savedTrack
         }
 
-        viewModelScope.launch(Dispatchers.IO) {
-            prefs.totalSwipesCount = newTotalSwipes
-            prefs.recordHistory(historyRecord)
-            prefs.savedAffinityMap = currentAffinity
-            savedTrackToPersist?.let { prefs.addSavedTrack(it) }
+        viewModelScope.launch(Dispatchers.IO + safeBgExceptionHandler) {
+            try {
+                prefs.totalSwipesCount = newTotalSwipes
+                prefs.recordHistory(historyRecord)
+                prefs.savedAffinityMap = currentAffinity
+                savedTrackToPersist?.let { prefs.addSavedTrack(it) }
+            } catch (_: Throwable) {
+            }
         }
 
         _currentIndex.value = _currentIndex.value + 1
@@ -1470,7 +1736,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         trimConsumedMemoryAfterSwipe(activeKey)
         val trimmedIndex = _currentIndex.value
         val remainingList = _activeDeck.value.drop(trimmedIndex)
-        deckCache[activeKey] = remainingList
+        synchronized(deckCacheLock) { deckCache[activeKey] = remainingList }
         persistRemainingDeck(activeKey)
 
         val nextTrack = _activeDeck.value.getOrNull(trimmedIndex)
@@ -1518,15 +1784,18 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
             _inAppSaved.value = _inAppSaved.value.filter { it.id != last.track.id }
         }
 
-        viewModelScope.launch(Dispatchers.IO) {
-            prefs.totalSwipesCount = last.previousTotalSwipes
-            prefs.savedAffinityMap = revertedAffinity
-            prefs.deleteHistoryRecord(last.track.id)
-            if (wasSaved) prefs.removeSavedTrack(last.track.id)
+        viewModelScope.launch(Dispatchers.IO + safeBgExceptionHandler) {
+            try {
+                prefs.totalSwipesCount = last.previousTotalSwipes
+                prefs.savedAffinityMap = revertedAffinity
+                prefs.deleteHistoryRecord(last.track.id)
+                if (wasSaved) prefs.removeSavedTrack(last.track.id)
+            } catch (_: Throwable) {
+            }
         }
 
         val activeKey = deckCacheKey()
-        deckCache[activeKey] = _activeDeck.value.drop(last.index)
+        synchronized(deckCacheLock) { deckCache[activeKey] = _activeDeck.value.drop(last.index) }
         persistRemainingDeck(activeKey)
 
         audioEngine.playTrack(last.track)
@@ -1536,7 +1805,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     private fun ensurePrefetchIfNeeded() {
         val remainingTracks = _activeDeck.value.size - _currentIndex.value
-        if (remainingTracks in 1..8 && !_isLoadingDeck.value) {
+        if (remainingTracks in 1..12 && !_isLoadingDeck.value) {
             prefetchNextBatch()
         }
     }
@@ -1547,19 +1816,35 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         val activeProvider = _musicProvider.value
         val activeGenre = _selectedDiscoverGenre.value
         val activeSeed = _activeArtistSeed.value
+        val remainingBeforeFetch = _activeDeck.value.size - _currentIndex.value
         isPrefetching = true
-        prefetchJob = viewModelScope.launch {
+        prefetchJob = viewModelScope.launch(safeBgExceptionHandler) {
+            var addedTracksCount = 0
             try {
                 val isColdStart = prefs.totalSwipesCount < 5
                 val isItunes = activeProvider == MusicProvider.ITUNES
-                val maxAttempts = if (isItunes) 1 else 2
+                val maxAttempts = when {
+                    remainingBeforeFetch <= 5 -> 5
+                    isItunes -> 3
+                    else -> 4
+                }
+                if (remainingBeforeFetch <= 5) {
+                    clearExhaustedQueryTerms()
+                    if (consecutiveEmptyPrefetches >= 1) {
+                        trimOldestSessionSeenKeys(keepFraction = 0.45f)
+                    }
+                }
 
                 for (attempt in 1..maxAttempts) {
                     if (!coroutineContext.isActive || deckCacheKey() != expectedKey) break
                     val prefetchPage = nextPageForKey(expectedKey)
                     val exclusionFilter = recommendationEngine.buildDiscoveryExclusionFilter(
                         history = _history.value,
-                        exhaustedQueryTerms = getExhaustedQueryTermsSnapshot()
+                        exhaustedQueryTerms = if (attempt >= maxAttempts - 1 || remainingBeforeFetch <= 5) {
+                            emptySet()
+                        } else {
+                            getExhaustedQueryTermsSnapshot()
+                        }
                     )
                     val preferredArtists = if (activeSeed == null) {
                         recommendationEngine.getTopLikedArtists(4)
@@ -1568,12 +1853,19 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                     }
                     val languageAffinitySnapshot = recommendationEngine.getLanguageAffinitiesSnapshot()
                     val styleAffinitySnapshot = recommendationEngine.getStyleAffinitiesSnapshot()
+
+                    val queryGenreForAttempt = if (activeGenre == null && activeSeed == null && attempt >= 2) {
+                        val avail = _availableDiscoverGenres.value
+                        avail.getOrNull((prefetchPage - 1) % avail.size.coerceAtLeast(1))
+                    } else {
+                        activeGenre
+                    }
                     val result = withContext(Dispatchers.IO) {
                         MusicApiService.fetchTracksWithStatus(
-                            genre = activeGenre,
+                            genre = queryGenreForAttempt,
                             languages = _songLanguages.value,
                             provider = activeProvider,
-                            limit = if (isItunes) 30 else 20,
+                            limit = if (isItunes) 30 else 25,
                             isColdStart = isColdStart,
                             artistSeed = activeSeed,
                             page = prefetchPage,
@@ -1583,17 +1875,20 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                             styleAffinities = styleAffinitySnapshot
                         )
                     }
-                    if (result.filteredRatio >= 0.75f) {
+                    if (result.filteredRatio >= 0.75f && queryGenreForAttempt != null) {
                         recordExhaustedQueryTerm(result.queryTermUsed)
                     }
 
                     if (!coroutineContext.isActive || deckCacheKey() != expectedKey) break
                     if (result.warningMessage != null) _networkWarning.value = result.warningMessage
                     if (result.errorMessage != null && result.tracks.isEmpty()) {
+                        val isCooldown = result.errorMessage.contains("rate limit", ignoreCase = true) ||
+                            result.errorMessage.contains("cooldown", ignoreCase = true)
+                        if (isCooldown) break
                         if (attempt == maxAttempts && _activeDeck.value.size - _currentIndex.value <= 1) {
                             _apiErrorMessage.value = result.errorMessage
                         }
-                        break
+                        continue
                     }
 
                     val existingTracks = _activeDeck.value
@@ -1601,13 +1896,14 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                     val seenSnapshot = getSessionSeenKeysSnapshot()
                     val totalSwipesSnapshot = prefs.totalSwipesCount
                     val onboardingGenresSnapshot = prefs.selectedGenres
+                    val relaxSeenCheck = attempt >= 2 || remainingBeforeFetch <= 5
                     val newUnique = withContext(Dispatchers.Default) {
                         val ranked = recommendationEngine.buildDeck(
                             candidates = result.tracks,
                             history = _history.value,
                             selectedLanguages = _songLanguages.value,
                             genreAffinityMap = _affinityMap.value,
-                            targetSize = 15,
+                            targetSize = 20,
                             totalSwipes = totalSwipesSnapshot,
                             languageAffinityMap = languageAffinitySnapshot,
                             styleAffinityMap = styleAffinitySnapshot,
@@ -1615,11 +1911,19 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                         )
                         val existingFps = existingTracks.map { SongFingerprint.from(it) }
                         val historyFps = historySnapshot.map { SongFingerprint.from(it) }
-                        ranked.filter { cand ->
+                        val strict = ranked.filter { cand ->
                             val key = normalizeTrackKey(cand.title, cand.artist, cand.album)
-                            if (seenSnapshot.contains(key)) return@filter false
+                            if (!relaxSeenCheck && seenSnapshot.contains(key)) return@filter false
                             val candFp = SongFingerprint.from(cand)
                             existingFps.none { it.matches(candFp) } && historyFps.none { it.matches(candFp) }
+                        }
+                        if (strict.isNotEmpty() || !relaxSeenCheck) {
+                            strict
+                        } else {
+                            ranked.filter { cand ->
+                                val candFp = SongFingerprint.from(cand)
+                                existingFps.none { it.matches(candFp) } && historyFps.none { it.matches(candFp) }
+                            }
                         }
                     }
 
@@ -1629,13 +1933,36 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                         }
                         val updatedDeck = _activeDeck.value + newUnique
                         _activeDeck.value = updatedDeck
-                        deckCache[expectedKey] = updatedDeck.drop(_currentIndex.value)
+                        synchronized(deckCacheLock) { deckCache[expectedKey] = updatedDeck.drop(_currentIndex.value) }
                         persistRemainingDeck(expectedKey)
-                        break
+                        addedTracksCount += newUnique.size
+                        consecutiveEmptyPrefetches = 0
+                        prewarmUpcomingAudioIfReady()
+                        val currentRemaining = updatedDeck.size - _currentIndex.value
+                        if (currentRemaining >= 8) break
                     }
                 }
+                if (addedTracksCount == 0) {
+                    consecutiveEmptyPrefetches++
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                consecutiveEmptyPrefetches++
             } finally {
                 isPrefetching = false
+                val postRemaining = _activeDeck.value.size - _currentIndex.value
+                if (postRemaining in 1..5 &&
+                    !_isLoadingDeck.value &&
+                    deckCacheKey() == expectedKey &&
+                    connectivityObserver.checkCurrentlyOnline() &&
+                    consecutiveEmptyPrefetches < 4
+                ) {
+                    viewModelScope.launch(safeBgExceptionHandler) {
+                        delay(250L)
+                        ensurePrefetchIfNeeded()
+                    }
+                }
             }
         }
     }
@@ -1668,7 +1995,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         val updatedDeck = prefix + filteredSuffix
         _activeDeck.value = updatedDeck
         val activeKey = deckCacheKey()
-        deckCache[activeKey] = filteredSuffix
+        synchronized(deckCacheLock) { deckCache[activeKey] = filteredSuffix }
         persistRemainingDeck(activeKey)
 
         val newCurrent = updatedDeck.getOrNull(idx)
@@ -1908,7 +2235,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
             _filterDiffVers.value = prefs.filterDiffVers
             _filterTrending.value = prefs.filterTrending
             recommendationEngine.reloadArtistAffinities()
-            deckCache.clear()
+            synchronized(deckCacheLock) { deckCache.clear() }
             clearSessionSeenKeys()
             _libraryRevision.value++
             rebuildDeck()
@@ -2057,7 +2384,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun resetAllData() {
-        deckCache.clear()
+        synchronized(deckCacheLock) { deckCache.clear() }
         clearSessionSeenKeys()
         prefetchJob?.cancel()
         isPrefetching = false
@@ -2068,6 +2395,8 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         _blockedArtists.value = emptySet()
         _blockedKeywords.value = emptySet()
         _activeArtistSeed.value = null
+        _preferredExternalPlayerPackage.value = null
+        _lyricsTranslateTarget.value = LyricsTranslateTarget.HINGLISH
         val defaultAffinity = Genre.entries.associateWith { g ->
             if (prefs.selectedGenres.contains(g)) 65 else 35
         }
@@ -2076,6 +2405,12 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         prefs.clearAllData()
         prefs.savedAffinityMap = defaultAffinity
         _userName.value = ""
+        _totalRuntimeSeconds.value = 0L
+        runtimeLastFlushedElapsedMs = if (runtimeTickerJob?.isActive == true) {
+            android.os.SystemClock.elapsedRealtime()
+        } else {
+            null
+        }
         _isGenreTrendsExpanded.value = false
         _discordConfig.value = DiscordRpcConfig()
         discordRpcManager.logout()
@@ -2085,6 +2420,8 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         super.onCleared()
+        flushForegroundRuntimeDelta()
+        runtimeTickerJob?.cancel()
         connectivityObserver.unregister()
         discordRpcManager.setForegroundActive(false)
         audioEngine.release()

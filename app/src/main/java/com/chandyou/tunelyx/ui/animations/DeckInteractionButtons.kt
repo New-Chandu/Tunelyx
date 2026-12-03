@@ -594,6 +594,7 @@ fun CinematicSkipButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     externalTrigger: Int = 0,
+    enableClickable: Boolean = true,
     touchSize: Dp = MusicInteractionDefaults.TouchTargetSize,
     iconSize: Dp = MusicInteractionDefaults.IconSize,
     palette: MusicInteractionPalette = MusicInteractionPalette(),
@@ -647,6 +648,7 @@ fun CinematicSkipButton(
         contentDesc = contentDescription,
         touchSize = touchSize,
         reducedMotion = reducedMotion,
+        enableClickable = enableClickable,
         modifier = modifier
     ) { pressScale ->
         val alphaFactor = if (enabled) 1f else palette.disabledAlpha

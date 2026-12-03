@@ -15,13 +15,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,17 +32,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -70,10 +60,12 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -86,9 +78,11 @@ import coil.request.ImageRequest
 import com.chandyou.tunelyx.model.MusicProvider
 import com.chandyou.tunelyx.model.Track
 import com.chandyou.tunelyx.ui.components.appleOverscroll
+import com.chandyou.tunelyx.ui.screens.discover.GenreFilterChips
 import com.chandyou.tunelyx.ui.theme.TunelyxIcons
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
 import com.chandyou.tunelyx.viewmodel.DiscoverViewModel
+import com.chandyou.tunelyx.viewmodel.TunelyxHapticStyle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -104,10 +98,10 @@ enum class LibraryTab(val title: String) {
 @Composable
 fun LibraryScreen(
     viewModel: DiscoverViewModel,
-    onSeedRadio: (Track) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = TunelyxTheme.colors
+    val view = LocalView.current
     val coroutineScope = rememberCoroutineScope()
     var selectedTab by remember { mutableStateOf(LibraryTab.LIKED) }
     var selectedPlatformFilter by remember { mutableStateOf<MusicProvider?>(null) }
@@ -326,78 +320,23 @@ fun LibraryScreen(
                 }
             }
 
-            Row(
+            val tabTitles = remember { LibraryTab.entries.map { it.title } }
+            val selectedTabIndex = remember(selectedTab) { LibraryTab.entries.indexOf(selectedTab).coerceAtLeast(0) }
+            GenreFilterChips(
+                genres = tabTitles,
+                selectedIndex = selectedTabIndex,
+                onSelect = { idx ->
+                    if (LibraryTab.entries[idx] != selectedTab) {
+                        viewModel.performHaptic(view, TunelyxHapticStyle.TICK)
+                        selectedTab = LibraryTab.entries[idx]
+                    }
+                },
+                showEqualizerMotif = false,
+                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(bottom = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                LibraryTab.entries.forEachIndexed { index, tab ->
-                    if (index > 0) {
-                        Box(
-                            modifier = Modifier
-                                .size(3.5.dp)
-                                .clip(CircleShape)
-                                .background(colors.textTertiary.copy(alpha = 0.40f))
-                        )
-                    }
-
-                    val isSelected = tab == selectedTab
-                    val tabInteractionSource = remember { MutableInteractionSource() }
-                    val isTabPressed by tabInteractionSource.collectIsPressedAsState()
-
-                    val tabScale by animateFloatAsState(
-                        targetValue = if (isTabPressed) 0.94f else 1.0f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        ),
-                        label = "tabScale"
-                    )
-
-                    if (isSelected) {
-                        Box(
-                            modifier = Modifier
-                                .scale(tabScale)
-                                .clip(CircleShape)
-                                .background(if (colors.isDark) Color(0xFFF1F5F9) else Color(0xFF0F172A))
-                                .clickable(
-                                    interactionSource = tabInteractionSource,
-                                    indication = null
-                                ) { selectedTab = tab }
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = tab.title,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = if (colors.isDark) Color(0xFF0F172A) else Color(0xFFF8FAFC)
-                            )
-                        }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .scale(tabScale)
-                                .clickable(
-                                    interactionSource = tabInteractionSource,
-                                    indication = null
-                                ) { selectedTab = tab }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = tab.title,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Medium,
-                                color = colors.textSecondary.copy(alpha = 0.70f)
-                            )
-                        }
-                    }
-                }
-            }
+                    .padding(bottom = 8.dp)
+            )
 
             if (activeTabTracks.isEmpty()) {
                 val hasActiveFilter = selectedPlatformFilter != null || searchQuery.isNotBlank()
@@ -435,7 +374,7 @@ fun LibraryScreen(
                         val isCurrentPlaying = playingTrack?.id == track.id && isPlaying
                         val rowOffsetX = remember(track.id, selectedTab) { Animatable(0f) }
                         var rowWidthPx by remember { mutableIntStateOf(0) }
-                        val deleteThresholdPx = if (rowWidthPx > 0) -rowWidthPx * 0.58f else Float.NEGATIVE_INFINITY
+                        val deleteThresholdPx = if (rowWidthPx > 0) -rowWidthPx * 0.34f else Float.NEGATIVE_INFINITY
                         val isPastDeleteThreshold = rowWidthPx > 0 && rowOffsetX.value <= deleteThresholdPx
 
                         Column {
@@ -469,45 +408,77 @@ fun LibraryScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .offset { IntOffset(rowOffsetX.value.roundToInt(), 0) }
-                                        .draggable(
-                                            orientation = Orientation.Horizontal,
-                                            enabled = !listState.isScrollInProgress,
-                                            state = rememberDraggableState { delta ->
-                                                coroutineScope.launch {
+                                        .pointerInput(track.id, selectedTab) {
+                                            val velocityTracker = VelocityTracker()
+                                            var targetOffset = 0f
+                                            var crossedThresholdHaptic = false
+                                            detectHorizontalDragGestures(
+                                                onDragStart = {
+                                                    velocityTracker.resetTracking()
+                                                    targetOffset = rowOffsetX.value
+                                                    crossedThresholdHaptic = false
+                                                },
+                                                onDragCancel = {
+                                                    crossedThresholdHaptic = false
+                                                    coroutineScope.launch {
+                                                        rowOffsetX.animateTo(
+                                                            0f,
+                                                            spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
+                                                        )
+                                                    }
+                                                },
+                                                onHorizontalDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
                                                     val maxLeftDrag = if (rowWidthPx > 0) -rowWidthPx.toFloat() else -1200f
-                                                    val next = (rowOffsetX.value + delta).coerceIn(maxLeftDrag, 0f)
-                                                    rowOffsetX.snapTo(next)
+                                                    targetOffset = (targetOffset + dragAmount).coerceIn(maxLeftDrag, 0f)
+                                                    if (rowWidthPx > 0) {
+                                                        val past = targetOffset <= -rowWidthPx * 0.34f
+                                                        if (past && !crossedThresholdHaptic) {
+                                                            crossedThresholdHaptic = true
+                                                            viewModel.performHaptic(view, TunelyxHapticStyle.TICK)
+                                                        } else if (!past) {
+                                                            crossedThresholdHaptic = false
+                                                        }
+                                                    }
+                                                    coroutineScope.launch {
+                                                        rowOffsetX.snapTo(targetOffset)
+                                                    }
+                                                },
+                                                onDragEnd = {
+                                                    val velocityX = velocityTracker.calculateVelocity().x
+                                                    val width = rowWidthPx.toFloat().coerceAtLeast(300f)
+                                                    val shouldDelete = targetOffset <= -width * 0.34f ||
+                                                        (velocityX <= -650f && targetOffset <= -width * 0.12f)
+                                                    coroutineScope.launch {
+                                                        if (shouldDelete) {
+                                                            if (!crossedThresholdHaptic) {
+                                                                viewModel.performHaptic(view, TunelyxHapticStyle.TICK)
+                                                            }
+                                                            rowOffsetX.animateTo(-width, tween(160))
+                                                            viewModel.removeTrackFromLibrary(track)
+                                                        } else {
+                                                            rowOffsetX.animateTo(
+                                                                0f,
+                                                                spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
+                                                            )
+                                                        }
+                                                    }
                                                 }
-                                            },
-                                            onDragStopped = {
-                                                // Deliberate distance-only threshold prevents accidental deletion
-                                                // when scrolling vertically or making brief horizontal flicks.
-                                                if (rowWidthPx > 0 && rowOffsetX.value <= -rowWidthPx * 0.58f) {
-                                                    rowOffsetX.animateTo(-rowWidthPx.toFloat(), tween(160))
-                                                    viewModel.removeTrackFromLibrary(track)
-                                                } else {
-                                                    rowOffsetX.animateTo(
-                                                        0f,
-                                                        spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
-                                                    )
-                                                }
-                                            }
-                                        )
+                                            )
+                                        }
                                 ) {
                                     TrackRowItem(
                                         track = track,
                                         isPlaying = isCurrentPlaying,
-                                        tab = selectedTab,
                                         onPlayToggle = {
+                                            viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
                                             if (isCurrentPlaying) {
                                                 viewModel.audioEngine.pause()
                                             } else {
                                                 viewModel.audioEngine.playTrack(track)
                                             }
-                                        },
-                                        onSeedRadio = { onSeedRadio(track) },
-                                        onRediscover = { viewModel.rediscoverTrack(track.id) },
-                                        onUnban = { viewModel.unbanTrack(track.id) }
+                                        }
                                     )
                                 }
                             }
@@ -516,7 +487,7 @@ fun LibraryScreen(
                                 HorizontalDivider(
                                     color = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.10f else 0.14f),
                                     thickness = 0.6.dp,
-                                    modifier = Modifier.padding(start = 66.dp, end = 8.dp)
+                                    modifier = Modifier.padding(start = 74.dp, end = 8.dp)
                                 )
                             }
                         }
@@ -598,22 +569,18 @@ fun LibraryScreen(
 fun TrackRowItem(
     track: Track,
     isPlaying: Boolean,
-    tab: LibraryTab,
     modifier: Modifier = Modifier,
-    onPlayToggle: () -> Unit,
-    onSeedRadio: () -> Unit = {},
-    onRediscover: () -> Unit = {},
-    onUnban: () -> Unit = {}
+    onPlayToggle: () -> Unit
 ) {
     val colors = TunelyxTheme.colors
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(if (isPlaying) colors.accentGreen.copy(alpha = if (colors.isDark) 0.12f else 0.08f) else Color.Transparent)
             .clickable { onPlayToggle() }
-            .padding(horizontal = 6.dp, vertical = 9.dp),
+            .padding(horizontal = 6.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         val thumbContext = LocalContext.current
@@ -621,15 +588,15 @@ fun TrackRowItem(
             track.artworkUrl?.let { url ->
                 ImageRequest.Builder(thumbContext)
                     .data(url)
-                    .size(140)
+                    .size(160)
                     .crossfade(false)
                     .build()
             }
         }
         Box(
             modifier = Modifier
-                .size(48.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .size(54.dp)
+                .clip(RoundedCornerShape(10.dp))
                 .background(Brush.linearGradient(track.coverGradient)),
             contentAlignment = Alignment.Center
         ) {
@@ -697,86 +664,6 @@ fun TrackRowItem(
                     color = colors.textSecondary.copy(alpha = 0.8f),
                     maxLines = 1
                 )
-            }
-        }
-
-        when (tab) {
-            LibraryTab.LIKED, LibraryTab.BOOKMARKS -> {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(colors.bgSurfaceElevated)
-                            .border(1.dp, colors.borderSubtle, CircleShape)
-                            .clickable { onSeedRadio() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = TunelyxIcons.Radio,
-                            contentDescription = "Seed Radio",
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(if (isPlaying) colors.accentGreen else colors.bgSurfaceElevated)
-                            .border(1.dp, if (isPlaying) colors.accentGreen else colors.borderSubtle, CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (isPlaying) TunelyxIcons.Pause else TunelyxIcons.Play,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
-                            tint = if (isPlaying) colors.onAccent else colors.textPrimary,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-                }
-            }
-            LibraryTab.COOLDOWN -> {
-                OutlinedButton(
-                    onClick = onRediscover,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.height(32.dp),
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, colors.accentGreen)
-                ) {
-                    Icon(
-                        imageVector = TunelyxIcons.Refresh,
-                        contentDescription = null,
-                        tint = colors.accentGreen,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "Rediscover",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.accentGreen,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-            LibraryTab.DISLIKED -> {
-                Button(
-                    onClick = onUnban,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.height(32.dp),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentRed)
-                ) {
-                    Text(
-                        text = "Unban",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
             }
         }
     }

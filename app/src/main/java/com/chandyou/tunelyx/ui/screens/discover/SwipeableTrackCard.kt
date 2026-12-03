@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -27,12 +28,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.chandyou.tunelyx.model.SwipeDirection
 import com.chandyou.tunelyx.model.Track
 import com.chandyou.tunelyx.viewmodel.DiscoverViewModel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -52,7 +55,7 @@ fun SwipeableFrontCard(
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     onDragUpdate: (SwipeDirection?, Float) -> Unit,
-    onSwipeComplete: (SwipeDirection) -> Unit,
+    onSwipeComplete: (SwipeDirection, Boolean) -> Unit,
     onOpenTrackDetails: () -> Unit,
     onShareTrack: () -> Unit
 ) {
@@ -66,8 +69,17 @@ fun SwipeableFrontCard(
     var isSwipingOut by remember(track.id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
     val swipeThresholdPx = with(density) { 115.dp.toPx() }
     val flingVelocityThresholdPx = with(density) { 650.dp.toPx() }
+    val horizontalExitPx = with(density) { (configuration.screenWidthDp.dp + 220.dp).toPx() }
+    val verticalExitPx = with(density) { (configuration.screenHeightDp.dp + 260.dp).toPx() }
+    val exitTween = remember {
+        tween<Float>(
+            durationMillis = 230,
+            easing = CubicBezierEasing(0.32f, 0f, 0.85f, 0.55f)
+        )
+    }
 
     LaunchedEffect(track.id, deckGeneration, animateOnAppear) {
         if (animateOnAppear) {
@@ -84,7 +96,6 @@ fun SwipeableFrontCard(
         if (isSwipingOut) return@LaunchedEffect
         isSwipingOut = true
         flashColor = flashColorForDirection(dir)
-        val exitSpring = spring<Float>(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
         scope.launch { flashAlpha.animateTo(1f, tween(100)) }
 
         val progressJob = scope.launch {
@@ -95,21 +106,27 @@ fun SwipeableFrontCard(
             }
         }
 
-        when (dir) {
-            SwipeDirection.LIKE -> {
-                launch { rotation.animateTo(14f, exitSpring) }
-                offsetX.animateTo(1200f, exitSpring)
+        coroutineScope {
+            when (dir) {
+                SwipeDirection.LIKE -> {
+                    launch { rotation.animateTo(14f, exitTween) }
+                    launch { offsetX.animateTo(horizontalExitPx, exitTween) }
+                }
+                SwipeDirection.DISLIKE -> {
+                    launch { rotation.animateTo(-14f, exitTween) }
+                    launch { offsetX.animateTo(-horizontalExitPx, exitTween) }
+                }
+                SwipeDirection.BOOKMARK_INAPP -> {
+                    launch { offsetY.animateTo(verticalExitPx, exitTween) }
+                }
+                SwipeDirection.SKIP_NEUTRAL -> {
+                    launch { offsetY.animateTo(-verticalExitPx, exitTween) }
+                }
             }
-            SwipeDirection.DISLIKE -> {
-                launch { rotation.animateTo(-14f, exitSpring) }
-                offsetX.animateTo(-1200f, exitSpring)
-            }
-            SwipeDirection.BOOKMARK_INAPP -> offsetY.animateTo(1400f, exitSpring)
-            SwipeDirection.SKIP_NEUTRAL -> offsetY.animateTo(-1400f, exitSpring)
         }
         progressJob.cancel()
         onProgrammaticSwipeHandled()
-        onSwipeComplete(dir)
+        onSwipeComplete(dir, true)
     }
 
     // Properly prefixed ARGB colors so drag edge washes render crisply
@@ -136,6 +153,13 @@ fun SwipeableFrontCard(
             .graphicsLayer {
                 rotationY = (offsetX.value * 0.025f).coerceIn(-10f, 10f)
                 cameraDistance = 16f * density.density
+                if (isSwipingOut) {
+                    val travelFraction = maxOf(
+                        abs(offsetX.value) / horizontalExitPx,
+                        abs(offsetY.value) / verticalExitPx
+                    ).coerceIn(0f, 1f)
+                    alpha = (1f - ((travelFraction - 0.55f) / 0.45f)).coerceIn(0f, 1f)
+                }
             }
             .pointerInput(track.id) {
                 detectTapGestures(
@@ -202,18 +226,26 @@ fun SwipeableFrontCard(
                             scope.launch {
                                 flashColor = flashColorForDirection(decidedDirection)
                                 launch { flashAlpha.animateTo(1f, tween(100)) }
-                                val exitSpring = spring<Float>(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMedium
-                                )
-                                when (decidedDirection) {
-                                    SwipeDirection.LIKE -> offsetX.animateTo(1200f, exitSpring)
-                                    SwipeDirection.DISLIKE -> offsetX.animateTo(-1200f, exitSpring)
-                                    SwipeDirection.BOOKMARK_INAPP -> offsetY.animateTo(1400f, exitSpring)
-                                    SwipeDirection.SKIP_NEUTRAL -> offsetY.animateTo(-1400f, exitSpring)
+                                coroutineScope {
+                                    when (decidedDirection) {
+                                        SwipeDirection.LIKE -> {
+                                            launch { rotation.animateTo(14f, exitTween) }
+                                            launch { offsetX.animateTo(horizontalExitPx, exitTween) }
+                                        }
+                                        SwipeDirection.DISLIKE -> {
+                                            launch { rotation.animateTo(-14f, exitTween) }
+                                            launch { offsetX.animateTo(-horizontalExitPx, exitTween) }
+                                        }
+                                        SwipeDirection.BOOKMARK_INAPP -> {
+                                            launch { offsetY.animateTo(verticalExitPx, exitTween) }
+                                        }
+                                        SwipeDirection.SKIP_NEUTRAL -> {
+                                            launch { offsetY.animateTo(-verticalExitPx, exitTween) }
+                                        }
+                                    }
                                 }
                                 onDragUpdate(null, 0f)
-                                onSwipeComplete(decidedDirection)
+                                onSwipeComplete(decidedDirection, false)
                             }
                         } else {
                             resetCard()

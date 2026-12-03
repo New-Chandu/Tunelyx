@@ -1,7 +1,12 @@
 package com.chandyou.tunelyx
 
 import androidx.compose.ui.graphics.Color
+import com.chandyou.tunelyx.data.ExternalPlayerHelper
+import com.chandyou.tunelyx.data.LyricLine
+import com.chandyou.tunelyx.data.LyricWord
 import com.chandyou.tunelyx.data.LyricsRepository
+import com.chandyou.tunelyx.data.LyricsTranslateTarget
+import com.chandyou.tunelyx.data.LyricsTransliterator
 import com.chandyou.tunelyx.data.MusicApiService
 import com.chandyou.tunelyx.data.TasteProfileCalculator
 import com.chandyou.tunelyx.data.TrackLyrics
@@ -462,5 +467,333 @@ class SearchAndTasteTest {
         assertEquals("Welcome back, Chand", TunelyxGreetingFormatter.formatBootGreeting(22, "Chand"))
         assertEquals("Hey, Chand", TunelyxGreetingFormatter.formatBootGreeting(1, "Chand"))
         assertEquals("Welcome back", TunelyxGreetingFormatter.formatBootGreeting(23, ""))
+    }
+
+    @Test
+    fun tasteProfileCalculator_formatCompactRuntime_formatsMinutesBelowHourAndWholeHoursAbove() {
+        assertEquals("0m", TasteProfileCalculator.formatCompactRuntime(0L))
+        assertEquals("42m", TasteProfileCalculator.formatCompactRuntime(42L * 60L + 45L))
+        assertEquals("59m", TasteProfileCalculator.formatCompactRuntime(59L * 60L))
+        assertEquals("1h", TasteProfileCalculator.formatCompactRuntime(60L * 60L))
+        assertEquals("445h", TasteProfileCalculator.formatCompactRuntime(445L * 3600L + 1800L))
+        assertEquals("545h", TasteProfileCalculator.formatCompactRuntime(545L * 3600L))
+    }
+
+    @Test
+    fun lyricsRepository_wordByWordTimingAndUnsyncedHiding_workCorrectly() {
+        val enhancedLrc = """
+            [00:05.00] <00:05.00>Hello <00:05.60>world <00:06.40>today
+            [00:09.00] <00:09.00>Next <00:09.80>line
+        """.trimIndent()
+        val enhancedLines = LyricsRepository.parseLrc(enhancedLrc)
+        assertEquals(2, enhancedLines.size)
+        assertEquals("Hello world today", enhancedLines[0].text)
+        assertEquals(3, enhancedLines[0].words.size)
+
+        val syncedLyrics = TrackLyrics("t_word", enhancedLines, isSynced = true, source = "LRCLIB")
+        assertEquals(0, syncedLyrics.activeWordIndex(0, 5_100L))
+        assertEquals(1, syncedLyrics.activeWordIndex(0, 5_750L))
+        assertEquals(2, syncedLyrics.activeWordIndex(0, 6_500L))
+
+        val plainLyrics = TrackLyrics(
+            trackId = "t_plain",
+            lines = listOf(com.chandyou.tunelyx.data.LyricLine(null, "Unsynced line")),
+            isSynced = false,
+            source = "Lyrics.ovh"
+        )
+        assertTrue(plainLyrics.playableWindowLines(180, 30_000L, MusicProvider.JIOSAAVN).isEmpty())
+    }
+
+    @Test
+    fun lyricsTransliterator_hindiAndPunjabiToHinglish_preservesWordTimestamps() {
+        val hindiLine = LyricLine(
+            timestampMs = 1000L,
+            text = "तुम ही हो",
+            words = listOf(
+                LyricWord(1000L, "तुम"),
+                LyricWord(1400L, "ही"),
+                LyricWord(1800L, "हो")
+            )
+        )
+        assertTrue(LyricsTransliterator.hasTransliterableScript(hindiLine.text))
+        assertFalse(LyricsTransliterator.hasTransliterableScript("Hello world"))
+
+        val transliteratedHindi = LyricsTransliterator.transliterateLine(hindiLine)
+        assertEquals(3, transliteratedHindi.words.size)
+        assertEquals(1400L, transliteratedHindi.words[1].timestampMs)
+        assertFalse(LyricsTransliterator.hasTransliterableScript(transliteratedHindi.text))
+        assertTrue(transliteratedHindi.text.contains("tum", ignoreCase = true))
+
+        val punjabi = LyricsTransliterator.transliterateLine(
+            LyricLine(timestampMs = 2000L, text = "ਸਤ ਸ੍ਰੀ ਅਕਾਲ")
+        )
+        assertFalse(LyricsTransliterator.hasTransliterableScript(punjabi.text))
+        assertTrue(punjabi.text.isNotBlank())
+    }
+
+    @Test
+    fun lyricsRepository_resolvedWordsForLine_calculatesEndTimesAndInterpolatedWords() {
+        val lines = listOf(
+            LyricLine(timestampMs = 1000L, text = "Dil sambhal ja", words = emptyList()),
+            LyricLine(timestampMs = 4000L, text = "Zara phir mohabbat", words = emptyList())
+        )
+        val lyrics = TrackLyrics("t_interp", lines, isSynced = true, source = "LRCLIB")
+        val resolved = lyrics.resolvedWordsForLine(0, lines)
+        assertEquals(3, resolved.size)
+        assertEquals(1000L, resolved[0].startMs)
+        assertEquals(4000L, resolved[2].endMs)
+        assertTrue(resolved.all { it.endMs > it.startMs })
+    }
+
+    @Test
+    fun externalPlayerHelper_buildsDirectAndSearchUrisAndGoogleFallback() {
+        val ytmTrack = track(
+            id = "ytm_abc123",
+            title = "Tum Hi Ho",
+            artist = "Arijit Singh",
+            provider = MusicProvider.YOUTUBE_MUSIC
+        )
+        val spotifyUris = ExternalPlayerHelper.buildTargetUrisForApp(ytmTrack, "com.spotify.music")
+        assertTrue(spotifyUris.first().startsWith("spotify:search:"))
+        assertTrue(spotifyUris.any { it.contains("open.spotify.com/search/") })
+
+        val ytmUris = ExternalPlayerHelper.buildTargetUrisForApp(ytmTrack, "com.google.android.apps.youtube.music")
+        assertEquals("https://music.youtube.com/watch?v=abc123", ytmUris.first())
+
+        val googleUrl = ExternalPlayerHelper.buildGoogleSearchUrl(ytmTrack)
+        assertTrue(googleUrl.startsWith("https://www.google.com/search?q="))
+        assertTrue(googleUrl.contains("Tum"))
+    }
+
+    @Test
+    fun recommendationEngine_concurrentSwipesAndDeckScoring_doNotThrow() {
+        val prefs = FakeUserPreferencesProvider()
+        val recEngine = com.chandyou.tunelyx.data.RecommendationEngine(prefs)
+        val pool = (1..25).map { idx ->
+            track(
+                id = "c_$idx",
+                title = "Track $idx",
+                artist = "Artist ${idx % 7}",
+                provider = MusicProvider.JIOSAAVN
+            )
+        }
+        val genreMap = Genre.entries.associateWith { 55 }.toMutableMap()
+        val errors = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+
+        val writer = Thread {
+            try {
+                repeat(120) { i ->
+                    recEngine.onTrackInteraction(
+                        track = pool[i % pool.size],
+                        direction = if (i % 3 == 0) SwipeDirection.DISLIKE else SwipeDirection.LIKE,
+                        currentAffinityMap = genreMap
+                    )
+                }
+            } catch (t: Throwable) {
+                errors.add(t)
+            }
+        }
+        val reader = Thread {
+            try {
+                repeat(120) {
+                    recEngine.buildDeck(
+                        candidates = pool,
+                        history = emptyMap(),
+                        selectedLanguages = setOf("Hindi"),
+                        genreAffinityMap = genreMap,
+                        targetSize = 10
+                    )
+                }
+            } catch (t: Throwable) {
+                errors.add(t)
+            }
+        }
+
+        writer.start()
+        reader.start()
+        writer.join()
+        reader.join()
+        assertTrue("Unexpected concurrency errors: $errors", errors.isEmpty())
+    }
+
+    @Test
+    fun ytmFiltering_rejectsInterviewsPodcastsAndMismatchedCandidatesAndDetectsNonSquareArt() {
+        assertTrue(ProviderNormalizer.isLowQualityOrMixTrack("Arijit Singh Interview", "Channel", durationSec = 200))
+        assertTrue(ProviderNormalizer.isLowQualityOrMixTrack("Music Podcast Episode 12", "Host", durationSec = 240))
+        assertTrue(ProviderNormalizer.isLowQualityOrMixTrack("Behind The Scenes Trailer", "Studio", durationSec = 120))
+        assertFalse(ProviderNormalizer.isLowQualityOrMixTrack("Tum Hi Ho", "Arijit Singh", durationSec = 262))
+
+        val matchingCand = track("s1", "Tum Hi Ho", "Arijit Singh, Mithoon", MusicProvider.JIOSAAVN, durationSec = 262)
+        val wrongSongSameArtist = track("s2", "Channa Mereya", "Arijit Singh", MusicProvider.JIOSAAVN, durationSec = 289)
+        assertTrue(ProviderNormalizer.isMatchingTrackCandidate("Tum Hi Ho", "Arijit Singh", matchingCand))
+        assertFalse(ProviderNormalizer.isMatchingTrackCandidate("Tum Hi Ho", "Arijit Singh", wrongSongSameArtist))
+
+        val ytRectTrack = track("ytm_1", "Tum Hi Ho", "Arijit Singh", MusicProvider.YOUTUBE_MUSIC).copy(
+            artworkUrl = "https://i.ytimg.com/vi/abc/hqdefault.jpg"
+        )
+        val ytSquareTrack = track("ytm_2", "Tum Hi Ho", "Arijit Singh", MusicProvider.YOUTUBE_MUSIC).copy(
+            artworkUrl = "https://lh3.googleusercontent.com/xyz=w544-h544-l90-rj"
+        )
+        assertTrue(YouTubeMusicProvider.needsSquareArtworkFallback(ytRectTrack))
+        assertFalse(YouTubeMusicProvider.needsSquareArtworkFallback(ytSquareTrack))
+    }
+
+    @Test
+    fun allGenreQueries_forHindiDoNotLeakConflictLanguages() {
+        for (page in 1..8) {
+            val term = ProviderNormalizer.getDiverseQueryTerm(
+                genre = null,
+                lang = "Hindi",
+                artistSeed = null,
+                page = page,
+                isColdStart = false
+            )
+            assertFalse("All Hindi query term should not mix conflicting Punjabi token: $term", term.contains("punjabi", ignoreCase = true))
+        }
+    }
+
+    @Test
+    fun lyricsRepository_offsetCreditsAndHighlightPlacementWorkAccurately() {
+        val lrcWithOffsetAndCredits = """
+            [offset:-500]
+            [00:00.00] Lyricist: Test Writer
+            [00:08.00] Verse one line
+            [00:16.00] Pre chorus line
+            [01:05.00] Dil ko karaar aaya
+            [01:10.00] Tujhpe hi pyaar aaya
+            [01:55.00] Dil ko karaar aaya
+        """.trimIndent()
+        val parsed = LyricsRepository.parseLrc(lrcWithOffsetAndCredits)
+        // Credit line stripped; offset -500 adds +500ms
+        assertEquals(5, parsed.size)
+        assertEquals(8500L, parsed[0].timestampMs)
+
+        val lyrics = TrackLyrics("hl_1", parsed, isSynced = true, source = "LRCLIB", sourceDurationSeconds = 200)
+        // Unaligned 30s highlight snippets (iTunes) must not fabricate guessed chorus timestamps
+        val clipAligned = lyrics.alignedPreviewLines(
+            trackDurationSeconds = 200,
+            windowEndMs = 30_000L,
+            provider = MusicProvider.ITUNES,
+            isHighlightClip = true
+        )
+        assertTrue(clipAligned.isEmpty())
+
+        // Full 0:00 streams keep accurate opening preview lines aligned to 0..30s
+        val fullStreamAligned = lyrics.alignedPreviewLines(
+            trackDurationSeconds = 200,
+            windowEndMs = 30_000L,
+            provider = MusicProvider.JIOSAAVN,
+            isHighlightClip = false
+        )
+        assertEquals(2, fullStreamAligned.size)
+        assertEquals("Verse one line", fullStreamAligned.first().text)
+
+        // Generic surname collisions and alternate Reprise editions must be rejected
+        val targetTrack = track("s_orig", "Tum Hi Ho", "Arijit Singh", MusicProvider.JIOSAAVN, durationSec = 262)
+        assertTrue(
+            LyricsRepository.scoreCandidateMatch(
+                track = targetTrack,
+                cleanTitle = "Tum Hi Ho",
+                targetArtists = listOf("Arijit Singh"),
+                candTrackRaw = "Tum Hi Ho (Reprise)",
+                candArtistRaw = "Arijit Singh",
+                candDuration = 262
+            ) < 0
+        )
+        assertTrue(
+            LyricsRepository.scoreCandidateMatch(
+                track = targetTrack,
+                cleanTitle = "Dil",
+                targetArtists = listOf("Arijit Singh"),
+                candTrackRaw = "Dil Da Mamla",
+                candArtistRaw = "Mika Singh",
+                candDuration = 262
+            ) < 0
+        )
+
+        // Long instrumental gap after short line shouldn't stretch word wipe past natural singing cadence
+        val gappedLines = listOf(
+            LyricLine(timestampMs = 1_000L, text = "Hello world"),
+            LyricLine(timestampMs = 9_000L, text = "Next line")
+        )
+        val gappedLyrics = TrackLyrics("gap_1", gappedLines, isSynced = true, source = "LRCLIB")
+        val resolvedWords = gappedLyrics.resolvedWordsForLine(0, gappedLines)
+        assertEquals(2, resolvedWords.size)
+        assertTrue("Words must finish before 3.5s instead of dragging across 8s gap", resolvedWords.last().endMs <= 3_500L)
+    }
+
+    @Test
+    fun hindiLanguageFilter_rejectsEnglishTracksAndPreservesHinglishIndianHits() {
+        val hindiOnly = setOf("Hindi")
+        assertFalse(
+            ProviderNormalizer.matchesLanguageSelection(
+                targetLanguages = hindiOnly,
+                explicitLanguage = null,
+                title = "Die With A Smile",
+                artist = "Lady Gaga, Bruno Mars",
+                album = "Single",
+                fallbackCountry = "IN"
+            )
+        )
+        assertFalse(
+            ProviderNormalizer.matchesLanguageSelection(
+                targetLanguages = hindiOnly,
+                explicitLanguage = null,
+                title = "See You Again",
+                artist = "Unknown Artist",
+                album = "Furious 7",
+                fallbackCountry = "IN"
+            )
+        )
+        assertTrue(
+            ProviderNormalizer.matchesLanguageSelection(
+                targetLanguages = hindiOnly,
+                explicitLanguage = null,
+                title = "Love You Zindagi",
+                artist = "Amit Trivedi, Jasleen Royal",
+                album = "Dear Zindagi",
+                fallbackCountry = "IN"
+            )
+        )
+        assertTrue(
+            ProviderNormalizer.matchesLanguageSelection(
+                targetLanguages = hindiOnly,
+                explicitLanguage = null,
+                title = "Blue Eyes",
+                artist = "Yo Yo Honey Singh",
+                album = "Single",
+                fallbackCountry = "IN"
+            )
+        )
+    }
+
+    @Test
+    fun lyricsTransliterator_handlesUrduAndDravidianScriptsAndGoogleResponse() {
+        assertTrue(LyricsTransliterator.hasTransliterableScript("دل سمبھل جا"))
+        val urduHinglish = LyricsTransliterator.toHinglish("دل سمبھل جا")
+        assertFalse(LyricsTransliterator.hasTransliterableScript(urduHinglish))
+        assertTrue(urduHinglish.isNotBlank())
+
+        assertTrue(LyricsTransliterator.hasTransliterableScript("காதல்"))
+        assertTrue(
+            LyricsTransliterator.supportsTranslationForTarget(
+                listOf(LyricLine(1000L, "Hello world")),
+                LyricsTranslateTarget.ENGLISH
+            )
+        )
+        val parsed = LyricsTransliterator.parseGoogleTranslateResponse(
+            """[[["Dil sambhal ja\n","دل سنبھل جا\n",null,null,1],["Zara phir\n","ذرا پھر\n",null,null,1]],null,"ur"]""",
+            expectedLineCount = 2
+        )
+        assertEquals(listOf("Dil sambhal ja", "Zara phir"), parsed)
+    }
+
+    @Test
+    fun externalPlayerHelper_preferredPlayerWebUrlWorksWhenUninstalled() {
+        val track = track("ytm_xyz", "Kesariya", "Arijit Singh", MusicProvider.YOUTUBE_MUSIC)
+        val spotifyWeb = ExternalPlayerHelper.preferredPlayerWebUrl(track, "com.spotify.music")
+        assertTrue(spotifyWeb.startsWith("https://open.spotify.com/search/"))
+        val ytmWeb = ExternalPlayerHelper.preferredPlayerWebUrl(track, "com.google.android.apps.youtube.music")
+        assertEquals("https://music.youtube.com/watch?v=xyz", ytmWeb)
     }
 }

@@ -19,6 +19,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -33,6 +35,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -57,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -67,15 +72,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -84,14 +93,23 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.chandyou.tunelyx.audio.AudioPreviewEngine
+import com.chandyou.tunelyx.data.LyricLine
+import com.chandyou.tunelyx.data.LyricsTranslateTarget
+import com.chandyou.tunelyx.data.LyricsTransliterator
+import com.chandyou.tunelyx.data.TimedLyricWord
+import com.chandyou.tunelyx.data.TrackLyrics
 import com.chandyou.tunelyx.model.MusicProvider
 import com.chandyou.tunelyx.model.Track
 import com.chandyou.tunelyx.model.formatDuration
@@ -101,8 +119,11 @@ import com.chandyou.tunelyx.ui.theme.ArtworkAmbientHelper
 import com.chandyou.tunelyx.ui.theme.TunelyxIcons
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
 import com.chandyou.tunelyx.viewmodel.DiscoverViewModel
+import com.chandyou.tunelyx.viewmodel.TunelyxHapticStyle
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.sin
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -120,6 +141,7 @@ fun CardItem(
     onShare: () -> Unit = {}
 ) {
     val colors = TunelyxTheme.colors
+    val view = LocalView.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val separatedArtists = remember(track.id, track.artist, track.artists) { track.displayArtists() }
@@ -160,7 +182,6 @@ fun CardItem(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .sharedKeyBounds("card_${track.id}", isFront, sharedTransitionScope, animatedVisibilityScope)
             .shadow(
                 elevation = if (isFront) 18.dp else 6.dp,
                 shape = RoundedCornerShape(26.dp),
@@ -235,11 +256,22 @@ fun CardItem(
                     }
 
                     val currentLyrics by if (isFront) viewModel.currentTrackLyrics.collectAsState() else remember { mutableStateOf(null) }
-                    val hasPlayableLyrics = remember(currentLyrics, track.id, track.durationSeconds) {
-                        val lyr = currentLyrics?.takeIf { it.trackId == track.id && it.isAvailable }
-                        lyr?.playableWindowLines(track.durationSeconds, AudioPreviewEngine.MAX_PREVIEW_MS, track.provider)
-                            ?.isNotEmpty() == true
+                    val isHighlightClip by if (isFront) viewModel.audioEngine.activeStreamIsHighlightClip.collectAsState() else remember { mutableStateOf(false) }
+                    val resolvedDurSec by if (isFront) viewModel.audioEngine.resolvedAudioDurationSec.collectAsState() else remember { mutableStateOf(track.durationSeconds) }
+                    val effectiveDurSec = if (resolvedDurSec > 0) resolvedDurSec else track.durationSeconds
+                    val hasPlayableLyrics = remember(currentLyrics, track.id, effectiveDurSec, track.provider, isHighlightClip) {
+                        currentLyrics.hasAlignedSyncedPreviewLyrics(track, isHighlightClip, effectiveDurSec)
                     }
+                    var isHinglishTranslated by remember(track.id) { mutableStateOf(false) }
+
+                    ArtworkBottomLiveLyricOverlay(
+                        track = track,
+                        isFront = isFront && !showSongInfo,
+                        viewModel = viewModel,
+                        usePillSurface = false,
+                        isHinglishTranslated = isHinglishTranslated,
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
 
                     this@Column.AnimatedVisibility(
                         visible = showSongInfo && isFront,
@@ -249,17 +281,18 @@ fun CardItem(
                             slideOutVertically(tween(140, easing = FastOutSlowInEasing)) { it / 8 },
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
                     ) {
                         if (hasPlayableLyrics) {
                             CardPlayableLyricsList(
                                 track = track,
                                 viewModel = viewModel,
                                 activeColor = Color.White,
-                                inactiveColor = Color.White,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(top = 38.dp, bottom = 6.dp)
+                                inactiveColor = Color.White.copy(alpha = 0.35f),
+                                isHinglishTranslated = isHinglishTranslated,
+                                onToggleTranslate = { isHinglishTranslated = !isHinglishTranslated },
+                                translateButtonOnDarkArtwork = true,
+                                modifier = Modifier.fillMaxSize()
                             )
                         } else {
                             Box(
@@ -278,13 +311,17 @@ fun CardItem(
                         }
                     }
 
-                    if (isFront) {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = isFront && !(showSongInfo && hasPlayableLyrics),
+                        enter = fadeIn(tween(160)),
+                        exit = fadeOut(tween(120)),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 12.dp, end = 12.dp)
+                    ) {
                         CardTopActionsRow(
                             onShare = onShare,
-                            onOpenDetails = onOpenDetails,
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(top = 12.dp, end = 12.dp)
+                            onOpenDetails = onOpenDetails
                         )
                     }
                 }
@@ -330,7 +367,8 @@ fun CardItem(
                             isFront = isFront,
                             audioEngine = viewModel.audioEngine,
                             sizeDp = 36,
-                            iconSizeDp = 18
+                            iconSizeDp = 18,
+                            onHaptic = { viewModel.performHaptic(view, TunelyxHapticStyle.CLICK) }
                         )
                     }
 
@@ -344,12 +382,6 @@ fun CardItem(
                             CardTagPill(text = track.language, textColor = colors.textSecondary)
                         }
                     }
-
-                    FrontCardLiveLyricLine(
-                        track = track,
-                        isFront = isFront,
-                        viewModel = viewModel
-                    )
 
                     FrontCardAudioScrubber(
                         track = track,
@@ -393,6 +425,7 @@ private fun MinimalistVinylCardContent(
     animatedVisibilityScope: AnimatedVisibilityScope?
 ) {
     val colors = TunelyxTheme.colors
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val isPlaying by if (isFront) viewModel.audioEngine.isPlaying.collectAsState() else remember { mutableStateOf(false) }
@@ -436,20 +469,26 @@ private fun MinimalistVinylCardContent(
     }
 
     val currentLyrics by if (isFront) viewModel.currentTrackLyrics.collectAsState() else remember { mutableStateOf(null) }
-    val hasPlayableLyrics = remember(currentLyrics, track.id, track.durationSeconds) {
-        val lyr = currentLyrics?.takeIf { it.trackId == track.id && it.isAvailable }
-        lyr?.playableWindowLines(track.durationSeconds, AudioPreviewEngine.MAX_PREVIEW_MS, track.provider)
-            ?.isNotEmpty() == true
+    val isHighlightClip by if (isFront) viewModel.audioEngine.activeStreamIsHighlightClip.collectAsState() else remember { mutableStateOf(false) }
+    val resolvedDurSec by if (isFront) viewModel.audioEngine.resolvedAudioDurationSec.collectAsState() else remember { mutableStateOf(track.durationSeconds) }
+    val effectiveDurSec = if (resolvedDurSec > 0) resolvedDurSec else track.durationSeconds
+    val hasPlayableLyrics = remember(currentLyrics, track.id, effectiveDurSec, track.provider, isHighlightClip) {
+        currentLyrics.hasAlignedSyncedPreviewLyrics(track, isHighlightClip, effectiveDurSec)
     }
+    var isHinglishTranslated by remember(track.id) { mutableStateOf(false) }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (isFront) {
+        AnimatedVisibility(
+            visible = isFront && !(showSongInfo && hasPlayableLyrics),
+            enter = fadeIn(tween(160)),
+            exit = fadeOut(tween(120)),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 14.dp, end = 14.dp)
+        ) {
             CardTopActionsRow(
                 onShare = onShare,
-                onOpenDetails = onOpenDetails,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 14.dp, end = 14.dp)
+                onOpenDetails = onOpenDetails
             )
         }
 
@@ -621,6 +660,17 @@ private fun MinimalistVinylCardContent(
                     }
                 }
 
+                ArtworkBottomLiveLyricOverlay(
+                    track = track,
+                    isFront = isFront && !showSongInfo,
+                    viewModel = viewModel,
+                    usePillSurface = true,
+                    isHinglishTranslated = isHinglishTranslated,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 4.dp)
+                )
+
                 this@Column.AnimatedVisibility(
                     visible = showSongInfo && isFront && hasPlayableLyrics,
                     enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
@@ -635,7 +685,10 @@ private fun MinimalistVinylCardContent(
                         track = track,
                         viewModel = viewModel,
                         activeColor = colors.textPrimary,
-                        inactiveColor = colors.textSecondary,
+                        inactiveColor = colors.textSecondary.copy(alpha = 0.38f),
+                        isHinglishTranslated = isHinglishTranslated,
+                        onToggleTranslate = { isHinglishTranslated = !isHinglishTranslated },
+                        translateButtonOnDarkArtwork = false,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -689,7 +742,8 @@ private fun MinimalistVinylCardContent(
                         isFront = isFront,
                         audioEngine = viewModel.audioEngine,
                         sizeDp = 32,
-                        iconSizeDp = 16
+                        iconSizeDp = 16,
+                        onHaptic = { viewModel.performHaptic(view, TunelyxHapticStyle.CLICK) }
                     )
                 }
 
@@ -702,12 +756,6 @@ private fun MinimalistVinylCardContent(
                         CardTagPill(text = track.language, textColor = colors.textSecondary)
                     }
                 }
-
-                FrontCardLiveLyricLine(
-                    track = track,
-                    isFront = isFront,
-                    viewModel = viewModel
-                )
 
                 FrontCardAudioScrubber(
                     track = track,
@@ -831,139 +879,580 @@ private fun CardLinerDetails(
     }
 }
 
+internal fun TrackLyrics?.hasAlignedSyncedPreviewLyrics(
+    track: Track,
+    isHighlightClip: Boolean = (track.provider == MusicProvider.ITUNES),
+    effectiveDurationSec: Int = track.durationSeconds
+): Boolean {
+    val lyr = this ?: return false
+    if (lyr.trackId != track.id || !lyr.isSynced || !lyr.isAvailable) {
+        return false
+    }
+    return lyr.alignedPreviewLines(
+        trackDurationSeconds = effectiveDurationSec,
+        windowEndMs = AudioPreviewEngine.MAX_PREVIEW_MS,
+        provider = track.provider,
+        isHighlightClip = isHighlightClip
+    ).isNotEmpty()
+}
+
+private data class TranslatedLyricsUiState(
+    val lines: List<LyricLine>,
+    val isTranslating: Boolean = false,
+    val errorMessage: String? = null
+)
+
 @Composable
-private fun FrontCardLiveLyricLine(
+private fun rememberTranslatedLyricsState(
+    trackId: String,
+    rawLines: List<LyricLine>,
+    isTranslated: Boolean,
+    target: LyricsTranslateTarget
+): TranslatedLyricsUiState {
+    var translated by remember(trackId, rawLines, target) { mutableStateOf<List<LyricLine>?>(null) }
+    var isTranslating by remember(trackId, rawLines, target) { mutableStateOf(false) }
+    var errorMessage by remember(trackId, rawLines, target) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(trackId, rawLines, isTranslated, target) {
+        if (!isTranslated || rawLines.isEmpty()) {
+            isTranslating = false
+            errorMessage = null
+            return@LaunchedEffect
+        }
+        isTranslating = true
+        errorMessage = null
+        val res = LyricsTransliterator.translateLines(trackId, rawLines, target)
+        isTranslating = false
+        res.onSuccess { mapped ->
+            translated = mapped
+        }.onFailure { err ->
+            errorMessage = err.localizedMessage ?: "Translation unavailable right now."
+        }
+    }
+
+    val effectiveLines = if (isTranslated && translated != null) translated!! else rawLines
+    return TranslatedLyricsUiState(
+        lines = effectiveLines,
+        isTranslating = isTranslating,
+        errorMessage = errorMessage
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ArtworkBottomLiveLyricOverlay(
     track: Track,
     isFront: Boolean,
-    viewModel: DiscoverViewModel
+    viewModel: DiscoverViewModel,
+    usePillSurface: Boolean,
+    isHinglishTranslated: Boolean,
+    modifier: Modifier = Modifier
 ) {
-    if (!isFront) return
     val colors = TunelyxTheme.colors
-    val lyrics by viewModel.currentTrackLyrics.collectAsState()
-    val positionMs by viewModel.audioEngine.currentPositionMs.collectAsState()
+    val lyrics by if (isFront) viewModel.currentTrackLyrics.collectAsState() else remember { mutableStateOf(null) }
+    val translateTarget by viewModel.lyricsTranslateTarget.collectAsState()
+    val positionMsState = if (isFront) viewModel.audioEngine.currentPositionMs.collectAsState() else remember { mutableStateOf(0L) }
+    val isHighlightClip by if (isFront) viewModel.audioEngine.activeStreamIsHighlightClip.collectAsState() else remember { mutableStateOf(false) }
+    val resolvedDurSec by if (isFront) viewModel.audioEngine.resolvedAudioDurationSec.collectAsState() else remember { mutableStateOf(track.durationSeconds) }
+    val effectiveDurSec = if (resolvedDurSec > 0) resolvedDurSec else track.durationSeconds
 
     val validLyrics = lyrics?.takeIf {
         it.trackId == track.id &&
             it.isSynced &&
-            track.provider != MusicProvider.ITUNES
-    } ?: return
-    val playableLines = remember(validLyrics, track.durationSeconds, track.provider) {
-        validLyrics.playableWindowLines(
-            trackDurationSeconds = track.durationSeconds,
-            windowEndMs = AudioPreviewEngine.MAX_PREVIEW_MS,
-            provider = track.provider
-        )
+            it.isAvailable
     }
-    if (playableLines.isEmpty()) return
+    val rawPlayableLines = remember(validLyrics, effectiveDurSec, track.provider, isHighlightClip) {
+        validLyrics?.alignedPreviewLines(
+            trackDurationSeconds = effectiveDurSec,
+            windowEndMs = AudioPreviewEngine.MAX_PREVIEW_MS,
+            provider = track.provider,
+            isHighlightClip = isHighlightClip
+        ).orEmpty()
+    }
+    val translatedState = rememberTranslatedLyricsState(
+        trackId = track.id,
+        rawLines = rawPlayableLines,
+        isTranslated = isHinglishTranslated,
+        target = translateTarget
+    )
+    val playableLines = translatedState.lines
+    val activeIdx by remember(validLyrics, playableLines) {
+        derivedStateOf {
+            if (validLyrics != null && playableLines.isNotEmpty()) {
+                validLyrics.activeLineIndex(positionMsState.value, playableLines)
+            } else -1
+        }
+    }
+    val activeLine = playableLines.getOrNull(activeIdx)
+    var lastShownLine by remember(track.id) { mutableStateOf<LyricLine?>(null) }
+    var lastShownIndex by remember(track.id) { mutableIntStateOf(-1) }
+    if (activeLine != null && activeIdx >= 0) {
+        lastShownLine = activeLine
+        lastShownIndex = activeIdx
+    }
 
-    val activeIdx = validLyrics.activeLineIndex(positionMs, playableLines)
-    val currentText = playableLines.getOrNull(activeIdx)?.text ?: return
+    AnimatedVisibility(
+        visible = isFront && activeLine != null,
+        enter = fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+            slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 2 } +
+            scaleIn(initialScale = 0.95f, animationSpec = tween(240, easing = FastOutSlowInEasing)),
+        exit = fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+            slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { -it / 3 } +
+            scaleOut(targetScale = 0.95f, animationSpec = tween(180, easing = FastOutSlowInEasing)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        val displayLine = activeLine ?: lastShownLine ?: return@AnimatedVisibility
+        val containerModifier = if (usePillSurface) {
+            Modifier
+                .padding(horizontal = 12.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.bgGlass)
+                .border(0.8.dp, colors.borderSubtle, RoundedCornerShape(14.dp))
+                .padding(horizontal = 12.dp, vertical = 7.dp)
+        } else {
+            Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.32f to Color(0x90000000),
+                        1f to Color(0xCC000000)
+                    )
+                )
+                .padding(start = 14.dp, end = 14.dp, top = 22.dp, bottom = 12.dp)
+        }
 
-    AnimatedContent(
-        targetState = currentText,
-        transitionSpec = {
-            (fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 3 })
-                .togetherWith(fadeOut(tween(130)) + slideOutVertically(tween(130)) { -it / 3 })
-        },
-        label = "frontLyricLine",
-        modifier = Modifier.fillMaxWidth()
-    ) { lineText ->
-        Text(
-            text = lineText,
-            style = MaterialTheme.typography.bodySmall,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.Medium,
-            color = colors.accentGreen,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth()
-        )
+        val activeWordColor = if (usePillSurface) colors.accentGreen else Color.White
+        val upcomingColor = if (usePillSurface) colors.textSecondary.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.44f)
+
+        Box(
+            modifier = containerModifier,
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedContent(
+                targetState = Pair(lastShownIndex, displayLine),
+                transitionSpec = {
+                    (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                        slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it / 2 } +
+                        scaleIn(initialScale = 0.96f, animationSpec = tween(200)))
+                        .togetherWith(
+                            fadeOut(tween(160, easing = FastOutSlowInEasing)) +
+                                slideOutVertically(tween(160, easing = FastOutSlowInEasing)) { -it / 2 } +
+                                scaleOut(targetScale = 0.96f, animationSpec = tween(160))
+                        )
+                },
+                label = "artworkLiveLyricLine"
+            ) { (lineIdx, animatedLine) ->
+                val resolvedWords = remember(lineIdx, animatedLine, playableLines, validLyrics) {
+                    if (validLyrics != null && lineIdx in playableLines.indices) {
+                        validLyrics.resolvedWordsForLine(lineIdx, playableLines)
+                    } else emptyList()
+                }
+                if (resolvedWords.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        maxLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        resolvedWords.forEach { word ->
+                            AnimatedLyricWord(
+                                word = word,
+                                currentTimeProvider = { positionMsState.value },
+                                activeColor = activeWordColor,
+                                inactiveColor = upcomingColor,
+                                fontSize = 13.5.sp,
+                                lineHeight = 18.sp,
+                                liftDp = 2.dp,
+                                popAmount = 0.03f
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = animatedLine.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = activeWordColor,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun CardPlayableLyricsList(
+internal fun CardPlayableLyricsList(
     track: Track,
     viewModel: DiscoverViewModel,
     activeColor: Color,
     inactiveColor: Color,
+    isHinglishTranslated: Boolean,
+    onToggleTranslate: () -> Unit,
+    translateButtonOnDarkArtwork: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val colors = TunelyxTheme.colors
+    val view = LocalView.current
     val lyrics by viewModel.currentTrackLyrics.collectAsState()
-    val positionMs by viewModel.audioEngine.currentPositionMs.collectAsState()
-    val listState = rememberLazyListState()
+    val translateTarget by viewModel.lyricsTranslateTarget.collectAsState()
+    val positionMsState = viewModel.audioEngine.currentPositionMs.collectAsState()
+    val isHighlightClip by viewModel.audioEngine.activeStreamIsHighlightClip.collectAsState()
+    val resolvedDurSec by viewModel.audioEngine.resolvedAudioDurationSec.collectAsState()
+    val effectiveDurSec = if (resolvedDurSec > 0) resolvedDurSec else track.durationSeconds
 
-    val validLyrics = lyrics?.takeIf { it.trackId == track.id && it.isAvailable } ?: return
-    val playableLines = remember(validLyrics, track.durationSeconds, track.provider) {
-        validLyrics.playableWindowLines(
-            trackDurationSeconds = track.durationSeconds,
+    val validLyrics = lyrics?.takeIf {
+        it.trackId == track.id &&
+            it.isAvailable &&
+            it.isSynced
+    } ?: return
+
+    val rawPlayableLines = remember(validLyrics, effectiveDurSec, track.provider, isHighlightClip) {
+        validLyrics.alignedPreviewLines(
+            trackDurationSeconds = effectiveDurSec,
             windowEndMs = AudioPreviewEngine.MAX_PREVIEW_MS,
-            provider = track.provider
+            provider = track.provider,
+            isHighlightClip = isHighlightClip
         )
     }
-    if (playableLines.isEmpty()) return
+    if (rawPlayableLines.isEmpty()) return
 
-    val isAlignedSync = validLyrics.isSynced && track.provider != MusicProvider.ITUNES
-    val activeIdx = if (isAlignedSync) validLyrics.activeLineIndex(positionMs, playableLines) else -1
+    val canTranslate = remember(rawPlayableLines, translateTarget) {
+        LyricsTransliterator.supportsTranslationForTarget(rawPlayableLines, translateTarget)
+    }
+    val translatedState = rememberTranslatedLyricsState(
+        trackId = track.id,
+        rawLines = rawPlayableLines,
+        isTranslated = isHinglishTranslated && canTranslate,
+        target = translateTarget
+    )
+    val displayLines = translatedState.lines
 
-    LaunchedEffect(activeIdx) {
-        if (isAlignedSync && activeIdx >= 0 && activeIdx < playableLines.size) {
-            listState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
+    Box(modifier = modifier) {
+        FlowyLyricsView(
+            validLyrics = validLyrics,
+            lyrics = displayLines,
+            currentTimeProvider = { positionMsState.value },
+            activeColor = activeColor,
+            inactiveColor = inactiveColor,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        if (isHinglishTranslated && translatedState.errorMessage != null) {
+            Text(
+                text = translatedState.errorMessage,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.accentRed,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (translateButtonOnDarkArtwork) Color(0xBB000000) else colors.bgSurfaceElevated)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+        }
+
+        if (canTranslate) {
+            val btnBg = when {
+                isHinglishTranslated -> colors.accentGreen.copy(alpha = 0.20f)
+                translateButtonOnDarkArtwork -> Color(0x66000000)
+                else -> colors.bgSurface
+            }
+            val btnBorder = if (isHinglishTranslated) {
+                colors.accentGreen.copy(alpha = 0.72f)
+            } else if (translateButtonOnDarkArtwork) {
+                Color(0x38FFFFFF)
+            } else {
+                colors.borderSubtle
+            }
+            val btnInk = when {
+                isHinglishTranslated -> colors.accentGreen
+                translateButtonOnDarkArtwork -> Color.White
+                else -> colors.textPrimary
+            }
+
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 2.dp, end = 2.dp)
+                    .clip(CircleShape)
+                    .background(btnBg)
+                    .border(0.7.dp, btnBorder, CircleShape)
+                    .clickable {
+                        viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                        onToggleTranslate()
+                    }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = TunelyxIcons.Translate,
+                    contentDescription = "Translate Lyrics",
+                    tint = btnInk,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = when {
+                        translatedState.isTranslating -> "..."
+                        isHinglishTranslated -> "Original"
+                        else -> translateTarget.displayName
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = btnInk
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FlowyLyricsView(
+    validLyrics: TrackLyrics,
+    lyrics: List<LyricLine>,
+    currentTimeProvider: () -> Long,
+    isWordByWordEnabled: Boolean = true,
+    activeColor: Color = Color.White,
+    inactiveColor: Color = Color.White.copy(alpha = 0.35f),
+    modifier: Modifier = Modifier
+) {
+    val listState = rememberLazyListState()
+    val density = LocalDensity.current
+
+    val activeLineIndex by remember(lyrics, validLyrics) {
+        derivedStateOf {
+            val time = currentTimeProvider()
+            validLyrics.activeLineIndex(time, lyrics).coerceAtLeast(0)
+        }
+    }
+
+    LaunchedEffect(activeLineIndex, lyrics) {
+        if (lyrics.isNotEmpty() && activeLineIndex in lyrics.indices) {
+            val targetOffsetPx = with(density) { -68.dp.roundToPx() }
+            listState.animateScrollToItem(
+                index = activeLineIndex,
+                scrollOffset = targetOffsetPx
+            )
         }
     }
 
     LazyColumn(
         state = listState,
-        modifier = modifier,
-        contentPadding = PaddingValues(vertical = 28.dp, horizontal = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        itemsIndexed(playableLines) { idx, line ->
-            val distance = if (activeIdx >= 0) kotlin.math.abs(idx - activeIdx) else -1
-            val isActive = isAlignedSync && idx == activeIdx
-            val targetColor = when {
-                !isAlignedSync -> activeColor.copy(alpha = 0.90f)
-                isActive -> activeColor
-                distance == 1 -> inactiveColor.copy(alpha = 0.42f)
-                else -> inactiveColor.copy(alpha = 0.22f)
+        contentPadding = PaddingValues(top = 56.dp, bottom = 150.dp, start = 8.dp, end = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+        modifier = modifier
+            .fillMaxSize()
+            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+            .drawWithContent {
+                drawContent()
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        0.12f to Color.Black,
+                        0.85f to Color.Black,
+                        1.0f to Color.Transparent
+                    ),
+                    blendMode = BlendMode.DstIn
+                )
             }
-            val animatedColor by animateColorAsState(
-                targetValue = targetColor,
-                animationSpec = tween(220, easing = FastOutSlowInEasing),
-                label = "lyricSpotlightColor"
+    ) {
+        itemsIndexed(
+            items = lyrics,
+            key = { index, item -> "${index}_${item.timestampMs ?: -1L}" }
+        ) { index, line ->
+            val isActive = index == activeLineIndex
+            val distanceFromActive = kotlin.math.abs(index - activeLineIndex)
+            val resolvedWords = remember(index, line, lyrics, validLyrics) {
+                validLyrics.resolvedWordsForLine(index, lyrics)
+            }
+
+            LyricLineItem(
+                line = line,
+                words = resolvedWords,
+                isActive = isActive,
+                distanceFromActive = distanceFromActive,
+                isWordByWordEnabled = isWordByWordEnabled && resolvedWords.isNotEmpty(),
+                currentTimeProvider = currentTimeProvider,
+                activeColor = activeColor,
+                inactiveColor = inactiveColor
             )
-            val animatedScale by animateFloatAsState(
-                targetValue = if (!isAlignedSync || isActive) 1.0f else 0.94f,
-                animationSpec = tween(220, easing = FastOutSlowInEasing),
-                label = "lyricSpotlightScale"
+        }
+    }
+}
+
+@Composable
+private fun LyricLineItem(
+    line: LyricLine,
+    words: List<TimedLyricWord>,
+    isActive: Boolean,
+    distanceFromActive: Int,
+    isWordByWordEnabled: Boolean,
+    currentTimeProvider: () -> Long,
+    activeColor: Color,
+    inactiveColor: Color
+) {
+    val scale by animateFloatAsState(
+        targetValue = if (isActive) 1.04f else 0.96f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessLow
+        ),
+        label = "lineScale"
+    )
+
+    val blurRadius by animateDpAsState(
+        targetValue = when {
+            isActive -> 0.dp
+            distanceFromActive == 1 -> 1.dp
+            else -> 2.5.dp
+        },
+        animationSpec = tween(durationMillis = 400),
+        label = "lineBlur"
+    )
+
+    val alpha by animateFloatAsState(
+        targetValue = if (isActive) 1f else 0.55f,
+        animationSpec = tween(durationMillis = 400),
+        label = "lineAlpha"
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                this.alpha = alpha
+                transformOrigin = TransformOrigin(0f, 0.5f)
+            }
+            .blur(blurRadius)
+            .clip(RoundedCornerShape(12.dp))
+            .padding(vertical = 4.dp, horizontal = 4.dp)
+    ) {
+        if (isWordByWordEnabled && isActive) {
+            WordByWordLine(
+                words = words,
+                currentTimeProvider = currentTimeProvider,
+                activeColor = activeColor,
+                inactiveColor = inactiveColor
+            )
+        } else {
+            val textColor by animateColorAsState(
+                targetValue = if (isActive) activeColor else inactiveColor,
+                animationSpec = tween(durationMillis = 350),
+                label = "lineColor"
             )
 
             Text(
                 text = line.text,
-                style = MaterialTheme.typography.titleMedium,
-                fontSize = when {
-                    isActive -> 22.sp
-                    isAlignedSync -> 17.sp
-                    else -> 18.sp
-                },
-                lineHeight = when {
-                    isActive -> 29.sp
-                    isAlignedSync -> 24.sp
-                    else -> 26.sp
-                },
-                fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
-                color = animatedColor,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .graphicsLayer {
-                        scaleX = animatedScale
-                        scaleY = animatedScale
-                    }
+                color = textColor,
+                fontSize = 20.sp,
+                lineHeight = 27.sp,
+                fontWeight = FontWeight.Bold
             )
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WordByWordLine(
+    words: List<TimedLyricWord>,
+    currentTimeProvider: () -> Long,
+    activeColor: Color,
+    inactiveColor: Color
+) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        words.forEach { word ->
+            AnimatedLyricWord(
+                word = word,
+                currentTimeProvider = currentTimeProvider,
+                activeColor = activeColor,
+                inactiveColor = inactiveColor
+            )
+        }
+    }
+}
+
+@Composable
+private fun AnimatedLyricWord(
+    word: TimedLyricWord,
+    currentTimeProvider: () -> Long,
+    activeColor: Color,
+    inactiveColor: Color,
+    fontSize: TextUnit = 20.sp,
+    lineHeight: TextUnit = 27.sp,
+    liftDp: Dp = 3.dp,
+    popAmount: Float = 0.04f
+) {
+    val featherWidth = 0.2f
+
+    Text(
+        text = word.text,
+        color = Color.White,
+        fontSize = fontSize,
+        lineHeight = lineHeight,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier
+            .graphicsLayer {
+                compositingStrategy = CompositingStrategy.Offscreen
+
+                val time = currentTimeProvider()
+                val duration = (word.endMs - word.startMs).coerceAtLeast(1L)
+                val progress = ((time - word.startMs).toFloat() / duration).coerceIn(0f, 1f)
+
+                val liftAmount = -liftDp.toPx()
+                val wave = sin(progress * PI).toFloat()
+                translationY = liftAmount * wave
+
+                val wordScale = 1f + (popAmount * wave)
+                scaleX = wordScale
+                scaleY = wordScale
+            }
+            .drawWithContent {
+                drawContent()
+
+                val time = currentTimeProvider()
+                val duration = (word.endMs - word.startMs).coerceAtLeast(1L)
+                val progress = ((time - word.startMs).toFloat() / duration).coerceIn(0f, 1f)
+
+                when {
+                    progress <= 0f -> {
+                        drawRect(color = inactiveColor, blendMode = BlendMode.SrcIn)
+                    }
+                    progress >= 1f -> {
+                        drawRect(color = activeColor, blendMode = BlendMode.SrcIn)
+                    }
+                    else -> {
+                        val center = -featherWidth + progress * (1f + 2 * featherWidth)
+                        val start = (center - featherWidth).coerceIn(0f, 1f)
+                        val end = (center + featherWidth).coerceIn(0f, 1f)
+
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colorStops = arrayOf(
+                                    start to activeColor,
+                                    end to inactiveColor
+                                )
+                            ),
+                            blendMode = BlendMode.SrcIn
+                        )
+                    }
+                }
+            }
+    )
 }
 
 @Composable
@@ -971,7 +1460,8 @@ private fun FrontCardPlayPauseButton(
     isFront: Boolean,
     audioEngine: AudioPreviewEngine,
     sizeDp: Int,
-    iconSizeDp: Int
+    iconSizeDp: Int,
+    onHaptic: () -> Unit = {}
 ) {
     val colors = TunelyxTheme.colors
     val isPlaying by if (isFront) audioEngine.isPlaying.collectAsState() else remember { mutableStateOf(false) }
@@ -992,7 +1482,12 @@ private fun FrontCardPlayPauseButton(
     ) {
         MorphPlayPauseButton(
             isPlaying = isCardPlaying,
-            onToggle = { if (isFront) audioEngine.togglePlayPause() },
+            onToggle = {
+                if (isFront) {
+                    onHaptic()
+                    audioEngine.togglePlayPause()
+                }
+            },
             touchSize = sizeDp.dp,
             iconSize = iconSizeDp.dp,
             palette = MusicInteractionPalette(
@@ -1072,7 +1567,7 @@ private fun FrontCardAudioScrubber(
 }
 
 @Composable
-private fun SeekablePreviewProgressBar(
+internal fun SeekablePreviewProgressBar(
     trackKey: String,
     isInteractive: Boolean,
     progress: Float,
