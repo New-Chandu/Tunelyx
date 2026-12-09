@@ -4,7 +4,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -25,8 +24,10 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,6 +35,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,6 +78,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -90,10 +94,13 @@ import com.chandyou.tunelyx.data.TasteProfileCalculator
 import com.chandyou.tunelyx.model.ActivityBreakdown
 import com.chandyou.tunelyx.model.GenreAffinityStat
 import com.chandyou.tunelyx.model.GenreTrajectory
+import com.chandyou.tunelyx.ui.components.LocalTunelyxWindowSpec
 import com.chandyou.tunelyx.ui.components.appleOverscroll
+import com.chandyou.tunelyx.ui.screens.discover.GenreFilterChips
 import com.chandyou.tunelyx.ui.theme.TunelyxIcons
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
 import com.chandyou.tunelyx.viewmodel.DiscoverViewModel
+import com.chandyou.tunelyx.viewmodel.TunelyxHapticStyle
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -109,25 +116,24 @@ fun YouScreen(
     val isImmersiveDockEnabled by viewModel.isImmersiveDockEnabled.collectAsState()
     val isHapticEnabled by viewModel.isHapticEnabled.collectAsState()
     val playingTrack by viewModel.audioEngine.currentTrack.collectAsState()
+    val windowSpec = LocalTunelyxWindowSpec.current
     val bottomPad = when {
+        windowSpec.isLandscape -> 78.dp
+        windowSpec.useSideChrome -> 20.dp
         isImmersiveDockEnabled -> if (playingTrack != null || viewModel.currentTrack != null) 156.dp else 98.dp
         playingTrack != null -> 160.dp
         else -> 98.dp
     }
 
-    var selectedProfileTab by remember { mutableIntStateOf(0) }
+    var selectedProfileTab by rememberSaveable { mutableIntStateOf(0) }
 
     val dividerColor = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.08f else 0.10f)
     val itemDividerColor = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.06f else 0.08f)
+    val cardShape = RoundedCornerShape(20.dp)
+    val cardSurfaceColor = colors.bgSurfaceElevated.copy(alpha = if (colors.isDark) 0.44f else 0.78f)
+    val view = LocalView.current
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .appleOverscroll()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-            .padding(top = 6.dp, bottom = bottomPad)
-    ) {
+    val usernameSection: @Composable () -> Unit = {
         if (userName.isNotBlank()) {
             var isEditingUsername by remember { mutableStateOf(false) }
             var usernameDraft by remember(userName) { mutableStateOf(userName) }
@@ -160,7 +166,7 @@ fun YouScreen(
                         onValueChange = { if (it.length <= 32) usernameDraft = it.replace("\n", "") },
                         singleLine = true,
                         textStyle = MaterialTheme.typography.headlineSmall.copy(
-                            fontSize = 22.sp,
+                            fontSize = 24.sp,
                             fontWeight = FontWeight.Bold,
                             color = colors.textPrimary
                         ),
@@ -199,7 +205,7 @@ fun YouScreen(
                     Text(
                         text = userName,
                         style = MaterialTheme.typography.headlineSmall,
-                        fontSize = 24.sp,
+                        fontSize = 25.sp,
                         fontWeight = FontWeight.Bold,
                         color = colors.textPrimary,
                         maxLines = 1,
@@ -223,12 +229,17 @@ fun YouScreen(
                 }
             }
             HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+            Spacer(modifier = Modifier.height(10.dp))
         }
+    }
 
+    val tasteProfileSection: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 12.dp)
+                .clip(cardShape)
+                .background(cardSurfaceColor)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
             Text(
                 text = "TASTE PROFILE",
@@ -238,7 +249,7 @@ fun YouScreen(
                 letterSpacing = 0.8.sp
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             if (tasteProfile.totalSongsExplored < 3) {
                 Text(
@@ -249,18 +260,25 @@ fun YouScreen(
             } else {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val metricTileBg = colors.bgBase.copy(alpha = if (colors.isDark) 0.42f else 0.72f)
+                    val metricModifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(metricTileBg)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+
                     TasteMetricPill(
                         value = "${tasteProfile.totalSongsExplored}",
                         label = "EXPLORED",
-                        modifier = Modifier.weight(1f)
+                        modifier = metricModifier
                     )
                     TasteMetricPill(
                         value = "${tasteProfile.totalSongsSaved}",
                         label = "SAVED",
-                        modifier = Modifier.weight(1f)
+                        modifier = metricModifier
                     )
                     val formattedRuntime = remember(totalRuntimeSeconds) {
                         TasteProfileCalculator.formatCompactRuntime(totalRuntimeSeconds)
@@ -268,14 +286,15 @@ fun YouScreen(
                     TasteMetricPill(
                         value = formattedRuntime,
                         label = "TIME",
-                        modifier = Modifier.weight(1f)
+                        modifier = metricModifier
                     )
                 }
             }
         }
-        HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+    }
 
-        val hasGenreTrends = tasteProfile.totalSongsExplored >= 3 && tasteProfile.trajectories.isNotEmpty()
+    val hasGenreTrends = tasteProfile.totalSongsExplored >= 3 && tasteProfile.trajectories.isNotEmpty()
+    val chartSection: @Composable () -> Unit = {
         if (tasteProfile.activityBreakdown.exploredCount > 0 || hasGenreTrends) {
             val sevenDayTotal = remember(tasteProfile.activityBreakdown.dailyActivity7Days) {
                 tasteProfile.activityBreakdown.dailyActivity7Days.sumOf { it.discoveredCount }
@@ -284,69 +303,40 @@ fun YouScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 14.dp)
+                    .clip(cardShape)
+                    .background(cardSurfaceColor)
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (!showGenres) colors.accentGreen.copy(alpha = 0.15f) else colors.bgSurfaceElevated
-                            )
-                            .border(
-                                width = 1.dp,
-                                color = if (!showGenres) colors.accentGreen.copy(alpha = 0.55f) else colors.borderSubtle,
-                                shape = RoundedCornerShape(10.dp)
-                            )
-                            .clickable { viewModel.setGenreTrendsExpanded(false) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "Stats",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontSize = 14.sp,
-                            fontWeight = if (!showGenres) FontWeight.Bold else FontWeight.SemiBold,
-                            color = if (!showGenres) colors.accentGreen else colors.textSecondary
-                        )
-                        if (sevenDayTotal > 0) {
-                            Text(
-                                text = "$sevenDayTotal",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (!showGenres) colors.accentGreen.copy(alpha = 0.85f) else colors.textTertiary
-                            )
-                        }
+                    val chartChips = remember(hasGenreTrends) {
+                        if (hasGenreTrends) listOf("Stats", "Genres") else listOf("Stats")
                     }
-
-                    if (hasGenreTrends) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    if (showGenres) colors.accentGreen.copy(alpha = 0.15f) else colors.bgSurfaceElevated
-                                )
-                                .border(
-                                    width = 1.dp,
-                                    color = if (showGenres) colors.accentGreen.copy(alpha = 0.55f) else colors.borderSubtle,
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                                .clickable { viewModel.setGenreTrendsExpanded(true) }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Genres",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontSize = 14.sp,
-                                fontWeight = if (showGenres) FontWeight.Bold else FontWeight.SemiBold,
-                                color = if (showGenres) colors.accentGreen else colors.textSecondary
-                            )
-                        }
+                    val selectedChartChipIdx = if (showGenres && hasGenreTrends) 1 else 0
+                    GenreFilterChips(
+                        genres = chartChips,
+                        selectedIndex = selectedChartChipIdx,
+                        onSelect = { idx ->
+                            val targetGenres = idx == 1 && hasGenreTrends
+                            if (targetGenres != isShowGenresChart) {
+                                viewModel.performHaptic(view, TunelyxHapticStyle.TICK)
+                                viewModel.setGenreTrendsExpanded(targetGenres)
+                            }
+                        },
+                        showEqualizerMotif = false,
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!showGenres && sevenDayTotal > 0) {
+                        Text(
+                            text = "$sevenDayTotal songs",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textSecondary
+                        )
                     }
                 }
 
@@ -369,7 +359,7 @@ fun YouScreen(
                                 trajectories = tasteProfile.trajectories,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(180.dp)
+                                    .height(if (windowSpec.isLandscape) 220.dp else 180.dp)
                             )
 
                             Spacer(modifier = Modifier.height(12.dp))
@@ -406,9 +396,10 @@ fun YouScreen(
                     }
                 }
             }
-            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
         }
+    }
 
+    val breakdownSection: @Composable () -> Unit = {
         if (tasteProfile.totalSongsExplored >= 3 && (tasteProfile.topGenres.isNotEmpty() || tasteProfile.topArtists.isNotEmpty())) {
             val hasGenres = tasteProfile.topGenres.isNotEmpty()
             val hasArtists = tasteProfile.topArtists.isNotEmpty()
@@ -421,77 +412,34 @@ fun YouScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp, bottom = 14.dp)
+                    .clip(cardShape)
+                    .background(cardSurfaceColor)
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
-                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                    val tabCount = if (hasGenres && hasArtists) 2 else 1
-                    val tabWidth = maxWidth / tabCount
-                    val indicatorOffset by animateDpAsState(
-                        targetValue = if (tabCount == 2 && activeProfileTab == 1) tabWidth else 0.dp,
-                        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium),
-                        label = "profileSwitcherIndicator"
-                    )
-
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(modifier = Modifier.fillMaxWidth()) {
-                            if (hasGenres) {
-                                val selected = activeProfileTab == 0
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable { selectedProfileTab = 0 }
-                                        .padding(vertical = 12.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "Top Genres",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontSize = 14.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) colors.textPrimary else colors.textTertiary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            if (hasArtists) {
-                                val selected = activeProfileTab == 1
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable { selectedProfileTab = 1 }
-                                        .padding(vertical = 12.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "Top Artists",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontSize = 14.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) colors.textPrimary else colors.textTertiary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-
-                        Box(modifier = Modifier.fillMaxWidth()) {
-                            HorizontalDivider(
-                                color = dividerColor,
-                                thickness = 0.6.dp,
-                                modifier = Modifier.align(Alignment.BottomCenter)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .offset(x = indicatorOffset)
-                                    .width(tabWidth)
-                                    .height(2.dp)
-                                    .background(colors.accentGreen)
-                            )
-                        }
+                val breakdownChips = remember(hasGenres, hasArtists) {
+                    buildList {
+                        if (hasGenres) add("Top Genres")
+                        if (hasArtists) add("Top Artists")
                     }
                 }
+                val breakdownSelectedIdx = when {
+                    hasGenres && hasArtists -> activeProfileTab
+                    else -> 0
+                }
+                GenreFilterChips(
+                    genres = breakdownChips,
+                    selectedIndex = breakdownSelectedIdx,
+                    onSelect = { idx ->
+                        val nextTab = if (hasGenres && hasArtists) idx else if (hasGenres) 0 else 1
+                        if (nextTab != selectedProfileTab) {
+                            viewModel.performHaptic(view, TunelyxHapticStyle.TICK)
+                            selectedProfileTab = nextTab
+                        }
+                    },
+                    showEqualizerMotif = false,
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 Spacer(modifier = Modifier.height(10.dp))
 
@@ -560,7 +508,69 @@ fun YouScreen(
                     }
                 }
             }
-            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(end = if (windowSpec.useSideChrome) windowSpec.rightRailWidth + 8.dp else 0.dp),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        if (windowSpec.isLandscape) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(0.47f)
+                        .fillMaxHeight()
+                        .appleOverscroll()
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = 6.dp, bottom = bottomPad),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    usernameSection()
+                    tasteProfileSection()
+                    breakdownSection()
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(0.53f)
+                        .fillMaxHeight()
+                        .appleOverscroll()
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = 6.dp, bottom = bottomPad),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    chartSection()
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 880.dp)
+                    .fillMaxSize()
+                    .appleOverscroll()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 6.dp, bottom = bottomPad)
+            ) {
+                usernameSection()
+                tasteProfileSection()
+                if (tasteProfile.activityBreakdown.exploredCount > 0 || hasGenreTrends) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    chartSection()
+                }
+                if (tasteProfile.totalSongsExplored >= 3 && (tasteProfile.topGenres.isNotEmpty() || tasteProfile.topArtists.isNotEmpty())) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    breakdownSection()
+                }
+            }
         }
     }
 }
@@ -767,18 +777,16 @@ private fun GenreAffinityBar(
         label = "genreFill"
     )
     val rowBg = if (colors.isDark) {
-        colors.bgSurfaceElevated.copy(alpha = 0.62f)
+        colors.bgBase.copy(alpha = 0.42f)
     } else {
-        colors.bgSurfaceElevated.copy(alpha = 0.85f)
+        colors.bgBase.copy(alpha = 0.70f)
     }
-    val rowBorder = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.14f else 0.18f)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(rowBg)
-            .border(0.6.dp, rowBorder, RoundedCornerShape(14.dp))
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {

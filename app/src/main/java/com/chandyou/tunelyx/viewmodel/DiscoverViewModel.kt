@@ -1,6 +1,7 @@
 ﻿package com.chandyou.tunelyx.viewmodel
 
 import android.app.Application
+import android.content.Context
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -10,6 +11,7 @@ import com.chandyou.tunelyx.BuildConfig
 import com.chandyou.tunelyx.audio.AudioPreviewEngine
 import com.chandyou.tunelyx.data.BackupManager
 import com.chandyou.tunelyx.data.ConnectivityObserver
+import com.chandyou.tunelyx.data.LyricsProvider
 import com.chandyou.tunelyx.data.LyricsRepository
 import com.chandyou.tunelyx.data.LyricsTranslateTarget
 import com.chandyou.tunelyx.data.MusicApiService
@@ -38,6 +40,7 @@ import com.chandyou.tunelyx.model.SwipeDirection
 import com.chandyou.tunelyx.model.Track
 import com.chandyou.tunelyx.model.UserTasteProfile
 import com.chandyou.tunelyx.model.normalizeTrackKey
+import com.chandyou.tunelyx.ui.components.BlurStrength
 import com.chandyou.tunelyx.ui.theme.AccentColorPreset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -277,6 +280,12 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
     private val _updateCheckState = MutableStateFlow<UpdateCheckState>(UpdateCheckState.Idle)
     val updateCheckState: StateFlow<UpdateCheckState> = _updateCheckState.asStateFlow()
 
+    private val _showUpdatePromptDialog = MutableStateFlow(false)
+    val showUpdatePromptDialog: StateFlow<Boolean> = _showUpdatePromptDialog.asStateFlow()
+
+    private val _isPowerSaveEnabled = MutableStateFlow(prefs.isPowerSaveEnabled)
+    val isPowerSaveEnabled: StateFlow<Boolean> = _isPowerSaveEnabled.asStateFlow()
+
     private val _isAutoUpdateCheckEnabled = MutableStateFlow(prefs.isAutoUpdateCheckEnabled)
     val isAutoUpdateCheckEnabled: StateFlow<Boolean> = _isAutoUpdateCheckEnabled.asStateFlow()
 
@@ -285,6 +294,23 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     private val _lyricsTranslateTarget = MutableStateFlow(prefs.lyricsTranslateTarget)
     val lyricsTranslateTarget: StateFlow<LyricsTranslateTarget> = _lyricsTranslateTarget.asStateFlow()
+
+    private val _lyricsOffsetMs = MutableStateFlow(prefs.lyricsOffsetMs)
+    val lyricsOffsetMs: StateFlow<Int> = _lyricsOffsetMs.asStateFlow()
+
+    private val _lyricsProviderOrder = MutableStateFlow(prefs.lyricsProviderOrder)
+    val lyricsProviderOrder: StateFlow<List<LyricsProvider>> = _lyricsProviderOrder.asStateFlow()
+
+    private val _enabledLyricsProviders = MutableStateFlow(prefs.enabledLyricsProviders)
+    val enabledLyricsProviders: StateFlow<Set<LyricsProvider>> = _enabledLyricsProviders.asStateFlow()
+
+    private val _lyricsConfigRevision = MutableStateFlow(0)
+
+    private val _isBlurEnabled = MutableStateFlow(prefs.isBlurEnabled)
+    val isBlurEnabled: StateFlow<Boolean> = _isBlurEnabled.asStateFlow()
+
+    private val _blurStrength = MutableStateFlow(prefs.blurStrength)
+    val blurStrength: StateFlow<BlurStrength> = _blurStrength.asStateFlow()
 
     private val deckCacheLock = Any()
     private val safeBgExceptionHandler = CoroutineExceptionHandler { _, throwable ->
@@ -305,6 +331,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
     private var rebuildDeckJob: Job? = null
     private var prefetchJob: Job? = null
     private var lyricsPrefetchJob: Job? = null
+    private var ytmVerifyJob: Job? = null
     private var searchJob: Job? = null
     private var searchDebounceJob: Job? = null
     private var updateCheckJob: Job? = null
@@ -312,6 +339,8 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
     private var isPrefetching = false
     @Volatile
     private var consecutiveEmptyPrefetches = 0
+    private var consecutiveAutoSkips = 0
+    private var autoSkippedTrackId: String? = null
     private val resolvedSquareArtTrackIds = java.util.Collections.synchronizedSet(HashSet<String>())
     private val prefetchedLyricsTrackIds = java.util.Collections.synchronizedSet(HashSet<String>())
 
@@ -453,12 +482,45 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                 }
 
                 if (_isAutoUpdateCheckEnabled.value) {
-                    checkForUpdates()
+                    checkForUpdates(forceDialog = false)
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
                 _isLoadingDeck.value = false
+            }
+        }
+
+        // Automatically skip unplayable Discover tracks when online so broken cards never linger on screen
+        viewModelScope.launch(safeBgExceptionHandler) {
+            audioEngine.streamingError.collect { err ->
+                if (err.isNullOrBlank()) {
+                    consecutiveAutoSkips = 0
+                    return@collect
+                }
+                val failingTrack = audioEngine.currentTrack.value ?: return@collect
+                if (!_isDiscoverTabActive.value ||
+                    !prefs.isFirstBootCompleted ||
+                    _isEditingPreferences.value ||
+                    _activeSubScreen.value != ActiveSubScreen.NONE ||
+                    _discoverSearch.value.isOpen ||
+                    !connectivityObserver.checkCurrentlyOnline()
+                ) {
+                    return@collect
+                }
+                if (!isTrackSpecificUnplayableError(err)) return@collect
+                if (autoSkippedTrackId == failingTrack.id) return@collect
+
+                if (failingTrack.provider == MusicProvider.YOUTUBE_MUSIC) {
+                    YouTubeMusicProvider.extractVideoId(failingTrack.previewUrl)?.let { vid ->
+                        YouTubeMusicProvider.markVideoUnplayable(vid)
+                    }
+                }
+                if (consecutiveAutoSkips < 4 && _activeDeck.value.getOrNull(_currentIndex.value)?.id == failingTrack.id) {
+                    autoSkippedTrackId = failingTrack.id
+                    consecutiveAutoSkips++
+                    autoSkipBrokenCurrentTrack(failingTrack.id)
+                }
             }
         }
 
@@ -501,30 +563,39 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                 audioEngine.currentTrack,
                 _activeDeck,
                 _currentIndex,
-                audioEngine.resolvedAudioDurationSec
-            ) { playing, deck, idx, resolvedDur ->
+                audioEngine.resolvedAudioDurationSec,
+                _lyricsConfigRevision
+            ) { playing, deck, idx, resolvedDur, revision ->
                 val raw = playing ?: deck.getOrNull(idx)
-                if (raw != null && resolvedDur > 0 && raw.durationSeconds <= 0) {
+                val effective = if (raw != null && resolvedDur > 0 && raw.durationSeconds <= 0) {
                     raw.copy(durationSeconds = resolvedDur)
                 } else {
                     raw
                 }
+                effective to revision
             }
                 .distinctUntilChanged { old, new ->
-                    old?.id == new?.id && old?.durationSeconds == new?.durationSeconds
+                    old.first?.id == new.first?.id &&
+                        old.first?.durationSeconds == new.first?.durationSeconds &&
+                        old.second == new.second
                 }
-                .collectLatest { activeTrack ->
+                .collectLatest { (activeTrack, _) ->
                     if (activeTrack == null) {
                         _currentTrackLyrics.value = null
                         _isLoadingCurrentLyrics.value = false
                         return@collectLatest
                     }
                     val cached = LyricsRepository.getCachedLyrics(activeTrack.id)
+                    val activeProviders = LyricsRepository.orderedActiveProviders(
+                        _lyricsProviderOrder.value,
+                        _enabledLyricsProviders.value
+                    )
                     val cacheMismatchOnKnownDur = cached != null &&
                         cached.sourceDurationSeconds > 35 &&
                         activeTrack.durationSeconds > 35 &&
                         kotlin.math.abs(cached.sourceDurationSeconds - activeTrack.durationSeconds) > 12
-                    if (cached != null && !cacheMismatchOnKnownDur) {
+                    val cacheAllowed = cached != null && cached.isSynced && activeProviders.any { it.displayName == cached.source }
+                    if (cached != null && !cacheMismatchOnKnownDur && cacheAllowed) {
                         _currentTrackLyrics.value = cached
                         _isLoadingCurrentLyrics.value = false
                         return@collectLatest
@@ -532,7 +603,11 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                     _currentTrackLyrics.value = null
                     _isLoadingCurrentLyrics.value = true
                     try {
-                        val fetched = LyricsRepository.getLyricsForTrack(activeTrack)
+                        val fetched = LyricsRepository.getLyricsForTrack(
+                            track = activeTrack,
+                            providerOrder = _lyricsProviderOrder.value,
+                            enabledProviders = _enabledLyricsProviders.value
+                        )
                         val latestId = audioEngine.currentTrack.value?.id
                             ?: _activeDeck.value.getOrNull(_currentIndex.value)?.id
                         if (latestId == activeTrack.id) {
@@ -698,6 +773,46 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
             audioEngine.prewarmTracks(upcoming, allowPrewarm = allowPrewarm)
             prefetchUpcomingLyrics(upcoming, allowPrewarm)
         }
+        verifyUpcomingYtmBuffer()
+    }
+
+    /**
+     * Proactively validates upcoming YouTube Music cards (+1..+4 ahead) off-thread and removes
+     * any non-playable or non-song YTM items from the upcoming queue before the user swipes to them.
+     */
+    private fun verifyUpcomingYtmBuffer() {
+        val deck = _activeDeck.value
+        val curIdx = _currentIndex.value
+        val upcomingEnd = (curIdx + 5).coerceAtMost(deck.size)
+        if (curIdx + 1 >= upcomingEnd) return
+        val upcomingSlice = deck.subList(curIdx + 1, upcomingEnd)
+        if (upcomingSlice.none { it.provider == MusicProvider.YOUTUBE_MUSIC }) return
+
+        val expectedKey = deckCacheKey()
+        ytmVerifyJob?.cancel()
+        ytmVerifyJob = viewModelScope.launch(safeBgExceptionHandler) {
+            val verifiedSlice = withContext(Dispatchers.IO) {
+                YouTubeMusicProvider.filterPlayableTracksBeforeDisplay(upcomingSlice, maxVerifyCount = 4)
+            }
+            if (!isActive || deckCacheKey() != expectedKey) return@launch
+            val currentDeck = _activeDeck.value
+            val latestIdx = _currentIndex.value
+            val verifiedMap = verifiedSlice.associateBy { it.id }
+            val updatedDeck = currentDeck.mapIndexedNotNull { idx, item ->
+                if (idx <= latestIdx || item.provider != MusicProvider.YOUTUBE_MUSIC) {
+                    item
+                } else if (YouTubeMusicProvider.isTrackKnownUnplayable(item)) {
+                    null
+                } else {
+                    verifiedMap[item.id] ?: item
+                }
+            }
+            if (updatedDeck != currentDeck) {
+                _activeDeck.value = updatedDeck
+                synchronized(deckCacheLock) { deckCache[expectedKey] = updatedDeck.drop(latestIdx) }
+                persistRemainingDeck(expectedKey)
+            }
+        }
     }
 
     private fun prefetchUpcomingLyrics(upcoming: List<Track>, allowPrewarm: Boolean) {
@@ -707,11 +822,13 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                 prefetchedLyricsTrackIds.add(track.id)
         }
         if (targets.isEmpty()) return
+        val orderSnapshot = _lyricsProviderOrder.value
+        val enabledSnapshot = _enabledLyricsProviders.value
         lyricsPrefetchJob?.cancel()
         lyricsPrefetchJob = viewModelScope.launch(Dispatchers.IO + safeBgExceptionHandler) {
             for (cand in targets) {
                 if (!isActive) break
-                runCatching { LyricsRepository.getLyricsForTrack(cand) }
+                runCatching { LyricsRepository.getLyricsForTrack(cand, orderSnapshot, enabledSnapshot) }
             }
         }
     }
@@ -795,6 +912,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         val now = System.currentTimeMillis()
         val sevenDaysMs = 7L * 24 * 60 * 60 * 1000L
         return tracks.filter { track ->
+            if (YouTubeMusicProvider.isTrackKnownUnplayable(track)) return@filter false
             if (!recommendationEngine.passesLanguageAndGenreFilter(track, langs)) return@filter false
             if (!recommendationEngine.passesContentAndKeywordFilters(track)) return@filter false
 
@@ -1080,6 +1198,90 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         _lyricsTranslateTarget.value = target
     }
 
+    fun setLyricsOffsetMs(offsetMs: Int) {
+        val clamped = offsetMs.coerceIn(-2500, 2500)
+        prefs.lyricsOffsetMs = clamped
+        _lyricsOffsetMs.value = clamped
+    }
+
+    fun setLyricsProviderEnabled(provider: LyricsProvider, enabled: Boolean) {
+        val updated = if (enabled) {
+            _enabledLyricsProviders.value + provider
+        } else {
+            _enabledLyricsProviders.value - provider
+        }
+        prefs.enabledLyricsProviders = updated
+        _enabledLyricsProviders.value = updated
+        LyricsRepository.clearCache()
+        prefetchedLyricsTrackIds.clear()
+        _lyricsConfigRevision.value += 1
+    }
+
+    fun moveLyricsProviderUp(provider: LyricsProvider) {
+        val current = _lyricsProviderOrder.value.toMutableList()
+        val idx = current.indexOf(provider)
+        if (idx <= 0) return
+        current[idx] = current[idx - 1]
+        current[idx - 1] = provider
+        prefs.lyricsProviderOrder = current
+        _lyricsProviderOrder.value = current
+        LyricsRepository.clearCache()
+        prefetchedLyricsTrackIds.clear()
+        _lyricsConfigRevision.value += 1
+    }
+
+    fun moveLyricsProviderDown(provider: LyricsProvider) {
+        val current = _lyricsProviderOrder.value.toMutableList()
+        val idx = current.indexOf(provider)
+        if (idx < 0 || idx >= current.lastIndex) return
+        current[idx] = current[idx + 1]
+        current[idx + 1] = provider
+        prefs.lyricsProviderOrder = current
+        _lyricsProviderOrder.value = current
+        LyricsRepository.clearCache()
+        prefetchedLyricsTrackIds.clear()
+        _lyricsConfigRevision.value += 1
+    }
+
+    fun resetLyricsProvidersDefault() {
+        val defaultOrder = LyricsProvider.entries
+        val defaultEnabled = LyricsProvider.entries.toSet()
+        prefs.lyricsProviderOrder = defaultOrder
+        prefs.enabledLyricsProviders = defaultEnabled
+        _lyricsProviderOrder.value = defaultOrder
+        _enabledLyricsProviders.value = defaultEnabled
+        LyricsRepository.clearCache()
+        prefetchedLyricsTrackIds.clear()
+        _lyricsConfigRevision.value += 1
+    }
+
+    fun setBlurEnabled(enabled: Boolean) {
+        prefs.isBlurEnabled = enabled
+        _isBlurEnabled.value = enabled
+    }
+
+    fun setBlurStrength(strength: BlurStrength) {
+        prefs.blurStrength = strength
+        _blurStrength.value = strength
+    }
+
+    fun setPowerSaveEnabled(enabled: Boolean) {
+        if (enabled == _isPowerSaveEnabled.value) return
+        if (enabled) {
+            prefs.powerSavePrevBlur = _isBlurEnabled.value
+            prefs.powerSavePrevHaptic = _isHapticEnabled.value
+            _isPowerSaveEnabled.value = true
+            prefs.isPowerSaveEnabled = true
+            setBlurEnabled(false)
+            setHapticEnabled(false)
+        } else {
+            _isPowerSaveEnabled.value = false
+            prefs.isPowerSaveEnabled = false
+            setBlurEnabled(prefs.powerSavePrevBlur)
+            setHapticEnabled(prefs.powerSavePrevHaptic)
+        }
+    }
+
     fun setCardMode(isImmersive: Boolean) {
         _isImmersiveMode.value = isImmersive
         prefs.isImmersiveMode = isImmersive
@@ -1147,32 +1349,116 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun openPreferencesFromSettings() {
-        openedSubScreenFromSettings = true
-        _activeSubScreen.value = ActiveSubScreen.NONE
-        _isEditingPreferences.value = true
+        navigateToSubScreen(ActiveSubScreen.PREFERENCES)
     }
 
-    // --- Real GitHub Update Checker ---
+    // --- Real GitHub Update Checker & In-App Installer ---
 
     fun setAutoUpdateCheckEnabled(enabled: Boolean) {
         prefs.isAutoUpdateCheckEnabled = enabled
         _isAutoUpdateCheckEnabled.value = enabled
     }
 
-    fun checkForUpdates() {
-        if (updateCheckJob?.isActive == true) return
+    fun checkForUpdates(forceDialog: Boolean = true) {
+        if (forceDialog) {
+            prefs.neverShowUpdateDialog = false
+            prefs.ignoredUpdateVersion = null
+        }
+        if (updateCheckJob?.isActive == true) {
+            if (forceDialog && _updateCheckState.value is UpdateCheckState.Available) {
+                _showUpdatePromptDialog.value = true
+            }
+            return
+        }
         updateCheckJob = viewModelScope.launch {
             _updateCheckState.value = UpdateCheckState.Checking
-            _updateCheckState.value = when (val res = UpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)) {
+            val nextState = when (val res = UpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)) {
                 is UpdateCheckResult.UpToDate -> UpdateCheckState.UpToDate(res.currentVersion)
                 is UpdateCheckResult.UpdateAvailable -> UpdateCheckState.Available(
                     currentVersion = res.currentVersion,
                     latestVersion = res.latestVersion,
                     releaseName = res.releaseName,
-                    releaseUrl = res.releaseUrl
+                    releaseUrl = res.releaseUrl,
+                    releaseNotes = res.releaseNotes
                 )
                 is UpdateCheckResult.Error -> UpdateCheckState.Error(res.message)
             }
+            _updateCheckState.value = nextState
+            if (nextState is UpdateCheckState.Available) {
+                val suppressed = !forceDialog &&
+                    (prefs.neverShowUpdateDialog || prefs.ignoredUpdateVersion == nextState.latestVersion)
+                if (!suppressed) {
+                    _showUpdatePromptDialog.value = true
+                }
+            }
+        }
+    }
+
+    fun openUpdatePromptDialog() {
+        if (_updateCheckState.value is UpdateCheckState.Available) {
+            _showUpdatePromptDialog.value = true
+        }
+    }
+
+    fun remindMeLaterUpdate() {
+        _showUpdatePromptDialog.value = false
+    }
+
+    fun neverShowUpdateAgain() {
+        val available = _updateCheckState.value as? UpdateCheckState.Available
+        prefs.neverShowUpdateDialog = true
+        if (available != null) {
+            prefs.ignoredUpdateVersion = available.latestVersion
+        }
+        _showUpdatePromptDialog.value = false
+    }
+
+    fun openReleaseInBrowser(context: Context) {
+        val available = _updateCheckState.value as? UpdateCheckState.Available ?: return
+        runCatching {
+            val intent = android.content.Intent(
+                android.content.Intent.ACTION_VIEW,
+                android.net.Uri.parse(available.releaseUrl)
+            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }
+        _showUpdatePromptDialog.value = false
+    }
+
+    private fun isTrackSpecificUnplayableError(message: String): Boolean {
+        if (message.contains("No internet", ignoreCase = true) ||
+            message.contains("timed out", ignoreCase = true) ||
+            message.contains("unreachable", ignoreCase = true) ||
+            message.contains("rate limit", ignoreCase = true) ||
+            message.contains("cooldown", ignoreCase = true)
+        ) {
+            return false
+        }
+        return message.contains("unavailable", ignoreCase = true) ||
+            message.contains("Unable to stream", ignoreCase = true) ||
+            message.contains("Invalid YouTube Music", ignoreCase = true) ||
+            message.contains("Filtered", ignoreCase = true)
+    }
+
+    private fun autoSkipBrokenCurrentTrack(brokenTrackId: String) {
+        val currentDeck = _activeDeck.value
+        val curIdx = _currentIndex.value
+        if (curIdx !in currentDeck.indices || currentDeck[curIdx].id != brokenTrackId) return
+
+        val remainingAfterCur = currentDeck.drop(curIdx + 1)
+        val trimmedDeck = currentDeck.toMutableList().apply { removeAt(curIdx) }
+        _activeDeck.value = trimmedDeck
+        val activeKey = deckCacheKey()
+        synchronized(deckCacheLock) { deckCache[activeKey] = trimmedDeck.drop(curIdx) }
+        persistRemainingDeck(activeKey)
+
+        val nextPlayable = remainingAfterCur.firstOrNull()
+        if (nextPlayable != null) {
+            audioEngine.playTrack(nextPlayable)
+            verifyUpcomingYtmBuffer()
+            ensurePrefetchIfNeeded()
+        } else if (!_isLoadingDeck.value) {
+            rebuildDeck()
         }
     }
 
@@ -1203,7 +1489,11 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         _appLanguage.value = appLang
         _musicProvider.value = provider
         _isEditingPreferences.value = false
-        openedSubScreenFromSettings = false
+        if (wasOnboarded && _activeSubScreen.value == ActiveSubScreen.PREFERENCES) {
+            closeSubScreen()
+        } else {
+            openedSubScreenFromSettings = false
+        }
         _activeArtistSeed.value = null
 
         val supported = provider.supportedGenres(languages)
@@ -1265,6 +1555,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                 _apiErrorMessage.value = null
                 _deckGeneration.value++
                 fastFiltered.firstOrNull()?.let { audioEngine.playTrack(it) }
+                verifyUpcomingYtmBuffer()
                 ensurePrefetchIfNeeded()
                 return
             }
@@ -1275,7 +1566,8 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
             try {
                 val diskFiltered = withContext(Dispatchers.IO) {
                     val diskRaw = prefs.getCachedDeck(cacheKey)
-                    filterEligibleCachedTracks(diskRaw)
+                    val eligible = filterEligibleCachedTracks(diskRaw)
+                    YouTubeMusicProvider.filterPlayableTracksBeforeDisplay(eligible, maxVerifyCount = 4)
                 }
                 if (!coroutineContext.isActive || deckCacheKey() != cacheKey) return@launch
 
@@ -1287,6 +1579,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                     _apiErrorMessage.value = null
                     _deckGeneration.value++
                     diskFiltered.firstOrNull()?.let { audioEngine.playTrack(it) }
+                    verifyUpcomingYtmBuffer()
                     ensurePrefetchIfNeeded()
                 } else {
                     executeRebuildDeck()
@@ -1601,9 +1894,17 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                 }
 
                 if (built.isNotEmpty()) {
-                    rankedDeck = built
-                    _networkWarning.value = warning
-                    break
+                    val verifiedBuilt = withContext(Dispatchers.IO) {
+                        YouTubeMusicProvider.filterPlayableTracksBeforeDisplay(built, maxVerifyCount = 5)
+                    }
+                    if (!currentCoroutineContext().isActive || deckCacheKey() != activeKey) return
+                    if (verifiedBuilt.isNotEmpty()) {
+                        rankedDeck = verifiedBuilt
+                        _networkWarning.value = warning
+                        break
+                    } else if (lastErrorMsg == null) {
+                        lastErrorMsg = "Filtered unavailable YouTube Music items."
+                    }
                 }
 
                 val isRateLimited = isRateLimitedPrimary ||
@@ -1751,6 +2052,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         if (remainingTracks <= 0 && !_isLoadingDeck.value) {
             rebuildDeck()
         } else {
+            verifyUpcomingYtmBuffer()
             ensurePrefetchIfNeeded()
         }
     }
@@ -1927,15 +2229,24 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                         }
                     }
 
-                    if (newUnique.isNotEmpty()) {
-                        for (track in newUnique) {
+                    val verifiedUnique = if (newUnique.any { it.provider == MusicProvider.YOUTUBE_MUSIC }) {
+                        withContext(Dispatchers.IO) {
+                            YouTubeMusicProvider.filterPlayableTracksBeforeDisplay(newUnique, maxVerifyCount = 3)
+                        }
+                    } else {
+                        newUnique
+                    }
+                    if (!coroutineContext.isActive || deckCacheKey() != expectedKey) break
+
+                    if (verifiedUnique.isNotEmpty()) {
+                        for (track in verifiedUnique) {
                             recordSessionSeenKey(normalizeTrackKey(track.title, track.artist, track.album))
                         }
-                        val updatedDeck = _activeDeck.value + newUnique
+                        val updatedDeck = _activeDeck.value + verifiedUnique
                         _activeDeck.value = updatedDeck
                         synchronized(deckCacheLock) { deckCache[expectedKey] = updatedDeck.drop(_currentIndex.value) }
                         persistRemainingDeck(expectedKey)
-                        addedTracksCount += newUnique.size
+                        addedTracksCount += verifiedUnique.size
                         consecutiveEmptyPrefetches = 0
                         prewarmUpcomingAudioIfReady()
                         val currentRemaining = updatedDeck.size - _currentIndex.value
@@ -2397,6 +2708,14 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         _activeArtistSeed.value = null
         _preferredExternalPlayerPackage.value = null
         _lyricsTranslateTarget.value = LyricsTranslateTarget.HINGLISH
+        _lyricsOffsetMs.value = 0
+        _lyricsProviderOrder.value = LyricsProvider.entries
+        _enabledLyricsProviders.value = LyricsProvider.entries.toSet()
+        LyricsRepository.clearCache()
+        _isBlurEnabled.value = true
+        _blurStrength.value = BlurStrength.BALANCED
+        _isPowerSaveEnabled.value = false
+        _showUpdatePromptDialog.value = false
         val defaultAffinity = Genre.entries.associateWith { g ->
             if (prefs.selectedGenres.contains(g)) 65 else 35
         }

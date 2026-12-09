@@ -10,6 +10,7 @@ import com.chandyou.tunelyx.model.TrackStyle
 enum class ActiveSubScreen {
     NONE,
     SETTINGS,
+    PREFERENCES,
     APPEARANCE,
     PLAYBACK,
     FILTER_LIST,
@@ -25,7 +26,8 @@ sealed interface UpdateCheckState {
         val currentVersion: String,
         val latestVersion: String,
         val releaseName: String,
-        val releaseUrl: String
+        val releaseUrl: String,
+        val releaseNotes: String = ""
     ) : UpdateCheckState
     data class Error(val message: String) : UpdateCheckState
 }

@@ -209,4 +209,68 @@ class TunelyxRepoAndAudioTest {
         )
         assertNull(YouTubeMusicProvider.extractBestAudioUrl(progressiveVideoOnlyJson))
     }
+
+    @Test
+    fun dbHelper_downgradeFromV3WithoutBpmKeyPreservesRowsAndAllowsSave() {
+        dbHelper.close()
+        val dbFile = context.getDatabasePath(TunelyxDbHelper.DATABASE_NAME)
+        dbFile.parentFile?.mkdirs()
+        if (dbFile.exists()) dbFile.delete()
+
+        val rawV3 = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        rawV3.use { db ->
+            db.execSQL(
+                """
+                CREATE TABLE ${TunelyxDbHelper.TABLE_SAVED_TRACKS} (
+                    ${TunelyxDbHelper.COL_ID} TEXT PRIMARY KEY,
+                    ${TunelyxDbHelper.COL_TITLE} TEXT NOT NULL,
+                    ${TunelyxDbHelper.COL_ARTIST} TEXT NOT NULL,
+                    ${TunelyxDbHelper.COL_GENRE} TEXT NOT NULL,
+                    ${TunelyxDbHelper.COL_DURATION} INTEGER NOT NULL DEFAULT 30,
+                    ${TunelyxDbHelper.COL_PREVIEW_URL} TEXT,
+                    ${TunelyxDbHelper.COL_GLOW_COLOR} INTEGER NOT NULL,
+                    ${TunelyxDbHelper.COL_SAVED_AT} INTEGER NOT NULL,
+                    ${TunelyxDbHelper.COL_ARTWORK_URL} TEXT,
+                    ${TunelyxDbHelper.COL_PROVIDER} TEXT NOT NULL,
+                    ${TunelyxDbHelper.COL_ALBUM} TEXT,
+                    ${TunelyxDbHelper.COL_LANGUAGE} TEXT
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE ${TunelyxDbHelper.TABLE_CACHED_DECK} (
+                    ${TunelyxDbHelper.COL_ID} TEXT NOT NULL,
+                    ${TunelyxDbHelper.COL_CACHE_MOOD} TEXT NOT NULL,
+                    ${TunelyxDbHelper.COL_CACHE_POSITION} INTEGER NOT NULL,
+                    ${TunelyxDbHelper.COL_TITLE} TEXT NOT NULL,
+                    ${TunelyxDbHelper.COL_ARTIST} TEXT NOT NULL,
+                    ${TunelyxDbHelper.COL_GENRE} TEXT NOT NULL,
+                    ${TunelyxDbHelper.COL_DURATION} INTEGER NOT NULL DEFAULT 0,
+                    ${TunelyxDbHelper.COL_PREVIEW_URL} TEXT,
+                    ${TunelyxDbHelper.COL_GLOW_COLOR} INTEGER NOT NULL,
+                    ${TunelyxDbHelper.COL_ARTWORK_URL} TEXT,
+                    ${TunelyxDbHelper.COL_PROVIDER} TEXT NOT NULL,
+                    ${TunelyxDbHelper.COL_ALBUM} TEXT,
+                    ${TunelyxDbHelper.COL_LANGUAGE} TEXT,
+                    PRIMARY KEY (${TunelyxDbHelper.COL_ID}, ${TunelyxDbHelper.COL_CACHE_MOOD})
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                "INSERT INTO ${TunelyxDbHelper.TABLE_SAVED_TRACKS} (${TunelyxDbHelper.COL_ID}, ${TunelyxDbHelper.COL_TITLE}, ${TunelyxDbHelper.COL_ARTIST}, ${TunelyxDbHelper.COL_GENRE}, ${TunelyxDbHelper.COL_DURATION}, ${TunelyxDbHelper.COL_GLOW_COLOR}, ${TunelyxDbHelper.COL_SAVED_AT}, ${TunelyxDbHelper.COL_PROVIDER}) VALUES ('v3_keep', 'Saved Before Revert', 'Artist', 'BOLLYWOOD', 180, 0, 1000, 'JIOSAAVN')"
+            )
+            db.version = 3
+        }
+
+        val downgradedHelper = TunelyxDbHelper(context)
+        try {
+            val saved = downgradedHelper.getAllSavedTracks()
+            assertTrue("Downgrade from v3 must preserve existing saved tracks", saved.any { it.id == "v3_keep" })
+            downgradedHelper.saveCachedDeck("ALL", listOf(sampleTrack("deck_after_downgrade")))
+            assertEquals(1, downgradedHelper.getCachedDeck("ALL").size)
+        } finally {
+            downgradedHelper.close()
+        }
+    }
 }

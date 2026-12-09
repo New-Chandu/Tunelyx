@@ -39,10 +39,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -84,7 +87,9 @@ import com.chandyou.tunelyx.model.Track
 import com.chandyou.tunelyx.ui.animations.AlertToLoadingStateIcon
 import com.chandyou.tunelyx.ui.animations.FluidRefreshButton
 import com.chandyou.tunelyx.ui.animations.MusicInteractionPalette
+import com.chandyou.tunelyx.ui.components.LocalTunelyxWindowSpec
 import com.chandyou.tunelyx.ui.screens.discover.CardItem
+import com.chandyou.tunelyx.ui.screens.discover.DiscoverGenreSelectorColumn
 import com.chandyou.tunelyx.ui.screens.discover.DiscoverGenreSelectorRow
 import com.chandyou.tunelyx.ui.screens.discover.DiscoverSearchPanel
 import com.chandyou.tunelyx.ui.screens.discover.SongSharePopupDialog
@@ -100,7 +105,9 @@ import kotlinx.coroutines.flow.StateFlow
 @Composable
 fun DiscoverDeckScreen(
     viewModel: DiscoverViewModel,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    landscapeSharedScope: androidx.compose.animation.SharedTransitionScope? = null,
+    landscapeAnimatedScope: androidx.compose.animation.AnimatedVisibilityScope? = null
 ) {
     val colors = TunelyxTheme.colors
     val view = LocalView.current
@@ -130,6 +137,7 @@ fun DiscoverDeckScreen(
     val playingTrack by viewModel.audioEngine.currentTrack.collectAsState()
     val isPlaying by viewModel.audioEngine.isPlaying.collectAsState()
     val isHapticEnabled by viewModel.isHapticEnabled.collectAsState()
+    val windowSpec = LocalTunelyxWindowSpec.current
 
     // Pre-cache artwork in Coil memory immediately for visible stacked cards
     LaunchedEffect(currentTrack?.id, nextTrack?.id, thirdTrack?.id) {
@@ -146,7 +154,7 @@ fun DiscoverDeckScreen(
     }
 
     var programmaticSwipeDirection by remember { mutableStateOf<SwipeDirection?>(null) }
-    var showTrackDetailsSheet by remember { mutableStateOf(false) }
+    var showTrackDetailsSheet by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(pendingProgrammaticSwipe) {
         val requested = pendingProgrammaticSwipe ?: return@LaunchedEffect
@@ -172,68 +180,7 @@ fun DiscoverDeckScreen(
     SharedTransitionLayout(modifier = modifier.fillMaxSize()) {
         val sharedScope = this
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .let { mod ->
-                    if (isImmersiveDockEnabled) {
-                        mod.navigationBarsPadding().padding(bottom = 146.dp)
-                    } else {
-                        mod.navigationBarsPadding().padding(bottom = 138.dp)
-                    }
-                },
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            DiscoverGenreSelectorRow(
-                genres = availableGenres,
-                selectedGenre = selectedDiscoverGenre,
-                isSearchOpen = searchState.isOpen,
-                isPlaying = isPlaying,
-                isHapticEnabled = isHapticEnabled,
-                onGenreSelected = { genre ->
-                    viewModel.performHaptic(view, TunelyxHapticStyle.TICK)
-                    viewModel.closeDiscoverSearch()
-                    viewModel.selectDiscoverGenre(genre)
-                },
-                onOpenSearch = {
-                    viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
-                    viewModel.openDiscoverSearch()
-                }
-            )
-
-            if (activeArtistSeed != null) {
-                Row(
-                    modifier = Modifier
-                        .padding(bottom = 4.dp)
-                        .clip(CircleShape)
-                        .background(colors.accentGreenGlow)
-                        .border(1.dp, colors.accentGreen, CircleShape)
-                        .clickable { viewModel.clearArtistRadioSeed() }
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = TunelyxIcons.Radio,
-                        contentDescription = null,
-                        tint = colors.accentGreen,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = "Radio: $activeArtistSeed",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.textPrimary
-                    )
-                    Icon(
-                        imageVector = TunelyxIcons.Close,
-                        contentDescription = "Exit Radio",
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(13.dp)
-                    )
-                }
-            }
-
+        val centerStage: @Composable (Modifier) -> Unit = { stageModifier ->
             AnimatedContent(
                 targetState = searchState.isOpen,
                 transitionSpec = {
@@ -247,196 +194,354 @@ fun DiscoverDeckScreen(
                         )
                 },
                 label = "SearchPanelTransition",
-                modifier = Modifier.weight(1f)
+                modifier = stageModifier
             ) { isSearchOpen ->
                 if (isSearchOpen) {
-                    DiscoverSearchPanel(
-                        state = searchState,
-                        playingTrackId = playingTrack?.id,
-                        isPlaying = isPlaying,
-                        onQueryChange = { viewModel.updateDiscoverSearchQuery(it) },
-                        onSearch = { viewModel.executeDiscoverSearch() },
-                        onPreviewGroup = { viewModel.previewSearchGroup(it) },
-                        onPlayOnDeck = { viewModel.playSearchTrackOnDeck(it) },
-                        onSeedRadio = { viewModel.seedDiscoverFromTrack(it.primaryTrack) },
-                        onClose = { viewModel.closeDiscoverSearch() },
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        DiscoverSearchPanel(
+                            state = searchState,
+                            playingTrackId = playingTrack?.id,
+                            isPlaying = isPlaying,
+                            onQueryChange = { viewModel.updateDiscoverSearchQuery(it) },
+                            onSearch = { viewModel.executeDiscoverSearch() },
+                            onPreviewGroup = { viewModel.previewSearchGroup(it) },
+                            onPlayOnDeck = { viewModel.playSearchTrackOnDeck(it) },
+                            onSeedRadio = { viewModel.seedDiscoverFromTrack(it.primaryTrack) },
+                            onClose = { viewModel.closeDiscoverSearch() },
+                            modifier = Modifier
+                                .widthIn(max = if (windowSpec.useSideChrome) 820.dp else Dp.Unspecified)
+                                .fillMaxSize()
+                        )
+                    }
                 } else {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        Spacer(modifier = Modifier.height(if (isImmersiveDockEnabled) 22.dp else 4.dp))
+                        if (!windowSpec.useSideChrome) {
+                            Spacer(modifier = Modifier.height(if (isImmersiveDockEnabled) 22.dp else 4.dp))
+                        }
 
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .padding(horizontal = 20.dp)
-                                .padding(bottom = 12.dp),
+                                .padding(
+                                    horizontal = if (windowSpec.useSideChrome) {
+                                        if (windowSpec.isCompactHeight) 10.dp else 22.dp
+                                    } else 20.dp
+                                )
+                                .padding(
+                                    bottom = if (windowSpec.useSideChrome && windowSpec.isCompactHeight) 4.dp else 12.dp,
+                                    top = if (windowSpec.useSideChrome && windowSpec.isCompactHeight) 2.dp else 0.dp
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
-                            val showDeckCards = currentTrack != null
-                            AnimatedContent(
-                                targetState = showDeckCards,
-                                transitionSpec = {
-                                    (fadeIn(tween(240, easing = FastOutSlowInEasing)) + scaleIn(initialScale = 0.96f, animationSpec = tween(240)))
-                                        .togetherWith(fadeOut(tween(180)) + scaleOut(targetScale = 0.96f, animationSpec = tween(180)))
-                                },
-                                label = "DeckOrStatusTransition",
-                                modifier = Modifier.fillMaxSize()
-                            ) { hasCards ->
-                                if (hasCards && currentTrack != null) {
-                                    AnimatedContent(
-                                        targetState = showTrackDetailsSheet,
-                                        transitionSpec = {
-                                            (fadeIn(tween(220)) + scaleIn(initialScale = 0.96f, animationSpec = tween(220)))
-                                                .togetherWith(fadeOut(tween(180)) + scaleOut(targetScale = 0.96f, animationSpec = tween(180)))
-                                        },
-                                        label = "TrackDetailsTransition",
-                                        modifier = Modifier.fillMaxSize()
-                                    ) { isShowingDetails ->
-                                        val detailsAnimScope = this
-                                        if (isShowingDetails) {
-                                            TrackDetailsCardOverlay(
-                                                track = currentTrack,
-                                                viewModel = viewModel,
-                                                onDismiss = { showTrackDetailsSheet = false },
-                                                sharedTransitionScope = sharedScope,
-                                                animatedVisibilityScope = detailsAnimScope,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        } else {
-                                            DeckStackStage(
-                                                currentTrack = currentTrack,
-                                                nextTrack = nextTrack,
-                                                thirdTrack = thirdTrack,
-                                                currentIndex = currentIndex,
-                                                isImmersive = isImmersive,
-                                                shouldAnimateDeckEntrance = shouldAnimateDeckEntrance,
-                                                deckGeneration = deckGeneration,
-                                                programmaticSwipeDirection = programmaticSwipeDirection,
-                                                dragIntensityFlow = viewModel.deckDragIntensity,
-                                                viewModel = viewModel,
-                                                view = view,
-                                                sharedScope = sharedScope,
-                                                animatedVisibilityScope = detailsAnimScope,
-                                                onProgrammaticSwipeHandled = { programmaticSwipeDirection = null },
-                                                onOpenTrackDetails = { showTrackDetailsSheet = true },
-                                                onShareTrack = { songToShare = currentTrack }
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    val statusIsLoading = isLoadingDeck
-                                    val statusTitle: String
-                                    val statusColor: Color
-                                    val statusMessage: String
-                                    val retryHandler: (() -> Unit)?
-                                    if (statusIsLoading) {
-                                        statusMessage = when {
-                                            !isOnline -> "Waiting for connection..."
-                                            activeWarning != null && activeWarning.contains("slow", ignoreCase = true) ->
-                                                "Slow connection, loading songs..."
-                                            activeArtistSeed != null ->
-                                                "Searching songs by $activeArtistSeed..."
-                                            selectedDiscoverGenre != null ->
-                                                "Searching ${selectedDiscoverGenre!!.displayName} songs..."
-                                            else ->
-                                                "Loading songs from ${activeProvider.displayName}..."
-                                        }
-                                        statusTitle = activeArtistSeed ?: selectedDiscoverGenre?.displayName ?: "Discover"
-                                        statusColor = colors.accentGreen
-                                        retryHandler = null
-                                    } else if (apiErrorMessage != null) {
-                                        val errTitle = parseStatusCardMessage(apiErrorMessage)
-                                        statusTitle = errTitle
-                                        statusColor = if (errTitle.contains("rate limit", ignoreCase = true) ||
-                                            errTitle.contains("slow", ignoreCase = true) ||
-                                            errTitle.contains("offline", ignoreCase = true)
-                                        ) {
-                                            colors.skipAmber
-                                        } else {
-                                            colors.accentRed
-                                        }
-                                        statusMessage = errTitle
-                                        retryHandler = { viewModel.rebuildDeck() }
-                                    } else {
-                                        statusTitle = "No songs ready"
-                                        statusColor = colors.skipAmber
-                                        statusMessage = "No songs ready"
-                                        retryHandler = { viewModel.rebuildDeck() }
-                                    }
-
-                                    DiscoverStatusCard(
-                                        isLoading = statusIsLoading,
-                                        title = statusTitle,
-                                        accentColor = statusColor,
-                                        onRetry = retryHandler,
-                                        statusText = statusMessage
-                                    )
-                                }
+                            val stageWidthCap = if (!windowSpec.useSideChrome) {
+                                Dp.Unspecified
+                            } else if (showTrackDetailsSheet) {
+                                if (windowSpec.isWideWindow) 640.dp else 540.dp
+                            } else if (windowSpec.isCompactHeight) {
+                                490.dp
+                            } else {
+                                windowSpec.maxCardWidth
+                            }
+                            val stageHeightCap = if (windowSpec.useSideChrome && !windowSpec.isCompactHeight) {
+                                600.dp
+                            } else {
+                                Dp.Unspecified
                             }
 
-                            // Floating status overlay anchored inside the deck container so appearing/dismissing
-                            // never resizes or shifts the song card underneath
-                            val floatingAlert: Triple<String, ImageVector, Pair<Color, (() -> Unit)?>>? = when {
-                                currentTrack == null -> null
-                                !isOnline -> Triple(
-                                    "Offline — waiting for connection",
-                                    TunelyxIcons.WifiOff,
-                                    colors.skipAmber to null
-                                )
-                                apiErrorMessage != null -> Triple(
-                                    apiErrorMessage!!,
-                                    TunelyxIcons.Warning,
-                                    colors.accentRed to { viewModel.dismissApiError() }
-                                )
-                                streamingError != null -> Triple(
-                                    streamingError!!,
-                                    TunelyxIcons.Warning,
-                                    colors.accentRed to { viewModel.audioEngine.clearStreamingError() }
-                                )
-                                activeWarning != null -> Triple(
-                                    activeWarning,
-                                    TunelyxIcons.Warning,
-                                    colors.skipAmber to {
-                                        viewModel.dismissNetworkWarning()
-                                        viewModel.audioEngine.clearNetworkWarning()
-                                    }
-                                )
-                                else -> null
-                            }
-
-                            var lastFloatingAlert by remember { mutableStateOf(floatingAlert) }
-                            if (floatingAlert != null) {
-                                lastFloatingAlert = floatingAlert
-                            }
-
-                            androidx.compose.animation.AnimatedVisibility(
-                                visible = floatingAlert != null && !showTrackDetailsSheet,
-                                enter = fadeIn(tween(200, easing = FastOutSlowInEasing)) +
-                                    slideInVertically(tween(220, easing = FastOutSlowInEasing)) { -it / 2 },
-                                exit = fadeOut(tween(150, easing = FastOutSlowInEasing)) +
-                                    slideOutVertically(tween(170, easing = FastOutSlowInEasing)) { -it / 2 },
+                            Box(
                                 modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .zIndex(4f)
-                                    .padding(top = 10.dp, start = 12.dp, end = 12.dp)
+                                    .let { mod ->
+                                        if (stageWidthCap != Dp.Unspecified) mod.widthIn(max = stageWidthCap) else mod
+                                    }
+                                    .let { mod ->
+                                        if (stageHeightCap != Dp.Unspecified) mod.heightIn(max = stageHeightCap) else mod
+                                    }
+                                    .fillMaxSize(),
+                                contentAlignment = Alignment.Center
                             ) {
-                                val rendered = floatingAlert ?: lastFloatingAlert
-                                if (rendered != null) {
-                                    StatusBanner(
-                                        message = rendered.first,
-                                        icon = rendered.second,
-                                        accentColor = rendered.third.first,
-                                        onDismiss = rendered.third.second
+                                val showDeckCards = currentTrack != null
+                                AnimatedContent(
+                                    targetState = showDeckCards,
+                                    transitionSpec = {
+                                        (fadeIn(tween(240, easing = FastOutSlowInEasing)) + scaleIn(initialScale = 0.96f, animationSpec = tween(240)))
+                                            .togetherWith(fadeOut(tween(180)) + scaleOut(targetScale = 0.96f, animationSpec = tween(180)))
+                                    },
+                                    label = "DeckOrStatusTransition",
+                                    modifier = Modifier.fillMaxSize()
+                                ) { hasCards ->
+                                    if (hasCards && currentTrack != null) {
+                                        AnimatedContent(
+                                            targetState = showTrackDetailsSheet,
+                                            transitionSpec = {
+                                                (fadeIn(spring(dampingRatio = 0.86f, stiffness = 400f)) +
+                                                    scaleIn(initialScale = 0.96f, animationSpec = spring(dampingRatio = 0.84f, stiffness = 400f)))
+                                                    .togetherWith(
+                                                        fadeOut(spring(dampingRatio = 0.90f, stiffness = 460f)) +
+                                                            scaleOut(targetScale = 0.96f, animationSpec = spring(dampingRatio = 0.90f, stiffness = 460f))
+                                                    )
+                                            },
+                                            label = "TrackDetailsTransition",
+                                            modifier = Modifier.fillMaxSize()
+                                        ) { isShowingDetails ->
+                                            val detailsAnimScope = this
+                                            if (isShowingDetails) {
+                                                TrackDetailsCardOverlay(
+                                                    track = currentTrack,
+                                                    viewModel = viewModel,
+                                                    onDismiss = { showTrackDetailsSheet = false },
+                                                    sharedTransitionScope = sharedScope,
+                                                    animatedVisibilityScope = detailsAnimScope,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                DeckStackStage(
+                                                    currentTrack = currentTrack,
+                                                    nextTrack = nextTrack,
+                                                    thirdTrack = thirdTrack,
+                                                    currentIndex = currentIndex,
+                                                    isImmersive = isImmersive,
+                                                    shouldAnimateDeckEntrance = shouldAnimateDeckEntrance,
+                                                    deckGeneration = deckGeneration,
+                                                    programmaticSwipeDirection = programmaticSwipeDirection,
+                                                    dragIntensityFlow = viewModel.deckDragIntensity,
+                                                    viewModel = viewModel,
+                                                    view = view,
+                                                    sharedScope = sharedScope,
+                                                    animatedVisibilityScope = detailsAnimScope,
+                                                    landscapeSharedScope = landscapeSharedScope,
+                                                    landscapeAnimatedScope = landscapeAnimatedScope,
+                                                    onProgrammaticSwipeHandled = { programmaticSwipeDirection = null },
+                                                    onOpenTrackDetails = { showTrackDetailsSheet = true },
+                                                    onShareTrack = { songToShare = currentTrack }
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        val statusIsLoading = isLoadingDeck
+                                        val statusTitle: String
+                                        val statusColor: Color
+                                        val statusMessage: String
+                                        val retryHandler: (() -> Unit)?
+                                        if (statusIsLoading) {
+                                            statusMessage = when {
+                                                !isOnline -> "Waiting for connection..."
+                                                activeWarning != null && activeWarning.contains("slow", ignoreCase = true) ->
+                                                    "Slow connection, loading songs..."
+                                                activeArtistSeed != null ->
+                                                    "Searching songs by $activeArtistSeed..."
+                                                selectedDiscoverGenre != null ->
+                                                    "Searching ${selectedDiscoverGenre!!.displayName} songs..."
+                                                else ->
+                                                    "Loading songs from ${activeProvider.displayName}..."
+                                            }
+                                            statusTitle = activeArtistSeed ?: selectedDiscoverGenre?.displayName ?: "Discover"
+                                            statusColor = colors.accentGreen
+                                            retryHandler = null
+                                        } else if (apiErrorMessage != null) {
+                                            val errTitle = parseStatusCardMessage(apiErrorMessage)
+                                            statusTitle = errTitle
+                                            statusColor = if (errTitle.contains("rate limit", ignoreCase = true) ||
+                                                errTitle.contains("slow", ignoreCase = true) ||
+                                                errTitle.contains("offline", ignoreCase = true)
+                                            ) {
+                                                colors.skipAmber
+                                            } else {
+                                                colors.accentRed
+                                            }
+                                            statusMessage = errTitle
+                                            retryHandler = { viewModel.rebuildDeck() }
+                                        } else {
+                                            statusTitle = "No songs ready"
+                                            statusColor = colors.skipAmber
+                                            statusMessage = "No songs ready"
+                                            retryHandler = { viewModel.rebuildDeck() }
+                                        }
+
+                                        DiscoverStatusCard(
+                                            isLoading = statusIsLoading,
+                                            title = statusTitle,
+                                            accentColor = statusColor,
+                                            onRetry = retryHandler,
+                                            statusText = statusMessage
+                                        )
+                                    }
+                                }
+
+                                // Floating status overlay anchored inside the deck container so appearing/dismissing
+                                // never resizes or shifts the song card underneath
+                                val floatingAlert: Triple<String, ImageVector, Pair<Color, (() -> Unit)?>>? = when {
+                                    currentTrack == null -> null
+                                    !isOnline -> Triple(
+                                        "Offline — waiting for connection",
+                                        TunelyxIcons.WifiOff,
+                                        colors.skipAmber to null
                                     )
+                                    apiErrorMessage != null -> Triple(
+                                        apiErrorMessage!!,
+                                        TunelyxIcons.Warning,
+                                        colors.accentRed to { viewModel.dismissApiError() }
+                                    )
+                                    streamingError != null -> Triple(
+                                        streamingError!!,
+                                        TunelyxIcons.Warning,
+                                        colors.accentRed to { viewModel.audioEngine.clearStreamingError() }
+                                    )
+                                    activeWarning != null -> Triple(
+                                        activeWarning,
+                                        TunelyxIcons.Warning,
+                                        colors.skipAmber to {
+                                            viewModel.dismissNetworkWarning()
+                                            viewModel.audioEngine.clearNetworkWarning()
+                                        }
+                                    )
+                                    else -> null
+                                }
+
+                                var lastFloatingAlert by remember { mutableStateOf(floatingAlert) }
+                                if (floatingAlert != null) {
+                                    lastFloatingAlert = floatingAlert
+                                }
+
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = floatingAlert != null && !showTrackDetailsSheet,
+                                    enter = fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                                        slideInVertically(tween(220, easing = FastOutSlowInEasing)) { -it / 2 },
+                                    exit = fadeOut(tween(150, easing = FastOutSlowInEasing)) +
+                                        slideOutVertically(tween(170, easing = FastOutSlowInEasing)) { -it / 2 },
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .zIndex(4f)
+                                        .padding(top = 10.dp, start = 12.dp, end = 12.dp)
+                                ) {
+                                    val rendered = floatingAlert ?: lastFloatingAlert
+                                    if (rendered != null) {
+                                        StatusBanner(
+                                            message = rendered.first,
+                                            icon = rendered.second,
+                                            accentColor = rendered.third.first,
+                                            onDismiss = rendered.third.second
+                                        )
+                                    }
                                 }
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(22.dp))
+                        if (!windowSpec.useSideChrome) {
+                            Spacer(modifier = Modifier.height(22.dp))
+                        }
                     }
                 }
+            }
+        }
+
+        if (windowSpec.useSideChrome) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding()
+                    .padding(end = windowSpec.rightRailWidth + 8.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                DiscoverGenreSelectorColumn(
+                    genres = availableGenres,
+                    selectedGenre = selectedDiscoverGenre,
+                    activeArtistSeed = activeArtistSeed,
+                    isSearchOpen = searchState.isOpen,
+                    isPlaying = isPlaying,
+                    isHapticEnabled = isHapticEnabled,
+                    onGenreSelected = { genre ->
+                        viewModel.performHaptic(view, TunelyxHapticStyle.TICK)
+                        viewModel.closeDiscoverSearch()
+                        viewModel.selectDiscoverGenre(genre)
+                    },
+                    onOpenSearch = {
+                        viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                        if (searchState.isOpen) {
+                            viewModel.closeDiscoverSearch()
+                        } else {
+                            viewModel.openDiscoverSearch()
+                        }
+                    },
+                    onClearRadioSeed = { viewModel.clearArtistRadioSeed() },
+                    modifier = Modifier
+                        .width(windowSpec.leftRailWidth)
+                        .fillMaxHeight()
+                )
+
+                centerStage(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .let { mod ->
+                        if (isImmersiveDockEnabled) {
+                            mod.navigationBarsPadding().padding(bottom = 146.dp)
+                        } else {
+                            mod.navigationBarsPadding().padding(bottom = 138.dp)
+                        }
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                DiscoverGenreSelectorRow(
+                    genres = availableGenres,
+                    selectedGenre = selectedDiscoverGenre,
+                    isSearchOpen = searchState.isOpen,
+                    isPlaying = isPlaying,
+                    isHapticEnabled = isHapticEnabled,
+                    onGenreSelected = { genre ->
+                        viewModel.performHaptic(view, TunelyxHapticStyle.TICK)
+                        viewModel.closeDiscoverSearch()
+                        viewModel.selectDiscoverGenre(genre)
+                    },
+                    onOpenSearch = {
+                        viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                        viewModel.openDiscoverSearch()
+                    }
+                )
+
+                if (activeArtistSeed != null) {
+                    Row(
+                        modifier = Modifier
+                            .padding(bottom = 4.dp)
+                            .clip(CircleShape)
+                            .background(colors.accentGreenGlow)
+                            .border(1.dp, colors.accentGreen, CircleShape)
+                            .clickable { viewModel.clearArtistRadioSeed() }
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = TunelyxIcons.Radio,
+                            contentDescription = null,
+                            tint = colors.accentGreen,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "Radio: $activeArtistSeed",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary
+                        )
+                        Icon(
+                            imageVector = TunelyxIcons.Close,
+                            contentDescription = "Exit Radio",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+
+                centerStage(Modifier.weight(1f))
             }
         }
     }
@@ -468,6 +573,8 @@ private fun DeckStackStage(
     view: View,
     sharedScope: androidx.compose.animation.SharedTransitionScope,
     animatedVisibilityScope: androidx.compose.animation.AnimatedVisibilityScope,
+    landscapeSharedScope: androidx.compose.animation.SharedTransitionScope? = null,
+    landscapeAnimatedScope: androidx.compose.animation.AnimatedVisibilityScope? = null,
     onProgrammaticSwipeHandled: () -> Unit,
     onOpenTrackDetails: () -> Unit,
     onShareTrack: () -> Unit
@@ -552,6 +659,8 @@ private fun DeckStackStage(
                 onProgrammaticSwipeHandled = onProgrammaticSwipeHandled,
                 sharedTransitionScope = sharedScope,
                 animatedVisibilityScope = animatedVisibilityScope,
+                landscapeSharedScope = landscapeSharedScope,
+                landscapeAnimatedScope = landscapeAnimatedScope,
                 onDragUpdate = { dir, intensity ->
                     viewModel.updateDeckDragFeedback(dir, intensity)
                 },

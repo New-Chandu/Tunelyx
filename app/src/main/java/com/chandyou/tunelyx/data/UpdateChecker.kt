@@ -10,7 +10,8 @@ sealed interface UpdateCheckResult {
         val currentVersion: String,
         val latestVersion: String,
         val releaseName: String,
-        val releaseUrl: String
+        val releaseUrl: String,
+        val releaseNotes: String = ""
     ) : UpdateCheckResult
     data class Error(val message: String) : UpdateCheckResult
 }
@@ -51,6 +52,8 @@ object UpdateChecker {
         }
         val releaseName = extractJsonStringField(rawJson, "name")?.trim().orEmpty().ifEmpty { tagName }
         val htmlUrl = extractJsonStringField(rawJson, "html_url")?.trim().orEmpty().ifEmpty { RELEASES_PAGE_URL }
+        val rawBody = extractJsonStringField(rawJson, "body").orEmpty()
+        val releaseNotes = formatReleaseNotes(rawBody)
 
         val normalizedLatest = tagName.removePrefix("v").removePrefix("V")
         val normalizedCurrent = currentVersion.trim().removePrefix("v").removePrefix("V")
@@ -60,11 +63,27 @@ object UpdateChecker {
                 currentVersion = normalizedCurrent,
                 latestVersion = normalizedLatest,
                 releaseName = releaseName,
-                releaseUrl = htmlUrl
+                releaseUrl = htmlUrl,
+                releaseNotes = releaseNotes
             )
         } else {
             UpdateCheckResult.UpToDate(currentVersion = normalizedCurrent)
         }
+    }
+
+    internal fun formatReleaseNotes(rawBody: String): String {
+        val cleaned = rawBody
+            .replace("\r\n", "\n")
+            .lineSequence()
+            .map { line ->
+                line.trimEnd()
+                    .replace(Regex("^#{1,6}\\s*"), "")
+                    .replace("**", "")
+            }
+            .joinToString("\n")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
+        return cleaned.ifEmpty { "No patch notes listed for this release." }
     }
 
     fun parseSemVer(raw: String): SemVer? {
@@ -97,6 +116,12 @@ object UpdateChecker {
      * identically on Android runtime and plain JVM unit tests without mocking stubs.
      */
     internal fun extractJsonStringField(json: String, fieldName: String): String? {
+        val valIdx = findTopLevelKeyValueStart(json, fieldName) ?: return null
+        if (valIdx >= json.length || json[valIdx] != '"') return null
+        return readJsonString(json, valIdx)?.first
+    }
+
+    private fun findTopLevelKeyValueStart(json: String, fieldName: String): Int? {
         var i = 0
         val n = json.length
         var depth = 0
@@ -120,9 +145,7 @@ object UpdateChecker {
                         if (j < n && json[j] == ':') {
                             j++
                             while (j < n && json[j].isWhitespace()) j++
-                            if (j < n && json[j] == '"') {
-                                return readJsonString(json, j)?.first
-                            }
+                            return j
                         }
                     }
                 }

@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -80,6 +81,7 @@ import com.chandyou.tunelyx.discord.DiscordPresenceCoordinator
 import com.chandyou.tunelyx.discord.DiscordRpcConfig
 import com.chandyou.tunelyx.model.Track
 import com.chandyou.tunelyx.ui.components.DiscordLoginWebViewDialog
+import com.chandyou.tunelyx.ui.components.LocalTunelyxWindowSpec
 import com.chandyou.tunelyx.ui.components.appleOverscroll
 import com.chandyou.tunelyx.ui.theme.TunelyxIcons
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
@@ -142,17 +144,20 @@ fun DiscordScreen(
         )
     }
 
+    val windowSpec = LocalTunelyxWindowSpec.current
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(colors.bgBase)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .imePadding()
+            .imePadding(),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // Pinned header bar with right-aligned Login / Logout action
         Row(
             modifier = Modifier
+                .widthIn(max = windowSpec.maxSettingsWidth)
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .padding(top = 12.dp, bottom = 10.dp),
@@ -175,7 +180,7 @@ fun DiscordScreen(
                 Text(
                     text = "Discord",
                     style = MaterialTheme.typography.headlineMedium,
-                    fontSize = 22.sp,
+                    fontSize = 25.sp,
                     color = colors.textPrimary
                 )
             }
@@ -220,6 +225,7 @@ fun DiscordScreen(
         Column(
             modifier = Modifier
                 .weight(1f)
+                .widthIn(max = windowSpec.maxSettingsWidth)
                 .fillMaxWidth()
                 .appleOverscroll()
                 .verticalScroll(rememberScrollState())

@@ -18,11 +18,14 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -52,12 +55,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,12 +90,22 @@ import com.chandyou.tunelyx.model.Track
 import com.chandyou.tunelyx.ui.screens.discover.PlayingSongPopupOverlay
 import com.chandyou.tunelyx.ui.animations.GearSettingsButton
 import com.chandyou.tunelyx.ui.animations.LikePlayPauseMode
+import com.chandyou.tunelyx.ui.animations.LocalPowerSaveMode
 import com.chandyou.tunelyx.ui.animations.MorphLikePlayPauseButton
 import com.chandyou.tunelyx.ui.animations.MusicInteractionPalette
+import com.chandyou.tunelyx.ui.components.AdaptiveSideRailChrome
 import com.chandyou.tunelyx.ui.components.DiscoveryActionButtonRow
 import com.chandyou.tunelyx.ui.components.FloatingBottomNav
 import com.chandyou.tunelyx.ui.components.ImmersiveDock
+import com.chandyou.tunelyx.ui.components.LandscapeFloatingPlayerDock
+import com.chandyou.tunelyx.ui.components.LocalFrostedBackdrop
+import com.chandyou.tunelyx.ui.components.LocalTunelyxWindowSpec
 import com.chandyou.tunelyx.ui.components.MainTab
+import com.chandyou.tunelyx.ui.components.UpdatePromptDialogOverlay
+import com.chandyou.tunelyx.ui.components.frostedGlass
+import com.chandyou.tunelyx.ui.components.recordFrostedBackdrop
+import com.chandyou.tunelyx.ui.components.rememberFrostedBackdropState
+import com.chandyou.tunelyx.ui.components.rememberTunelyxWindowSpec
 import com.chandyou.tunelyx.ui.components.triggerControlHaptic
 import com.chandyou.tunelyx.ui.screens.AboutScreen
 import com.chandyou.tunelyx.ui.screens.AppearanceScreen
@@ -106,6 +121,7 @@ import com.chandyou.tunelyx.ui.theme.TunelyxTheme
 import com.chandyou.tunelyx.viewmodel.ActiveSubScreen
 import com.chandyou.tunelyx.viewmodel.DiscoverViewModel
 import com.chandyou.tunelyx.viewmodel.TunelyxHapticStyle
+import com.chandyou.tunelyx.viewmodel.UpdateCheckState
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.roundToInt
@@ -120,7 +136,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val isDarkTheme by viewModel.isDarkTheme.collectAsState()
             val accentPreset by viewModel.accentPreset.collectAsState()
+            val isPowerSaveEnabled by viewModel.isPowerSaveEnabled.collectAsState()
 
+            CompositionLocalProvider(LocalPowerSaveMode provides isPowerSaveEnabled) {
             TunelyxTheme(
                 darkTheme = isDarkTheme,
                 accentPreset = accentPreset
@@ -145,48 +163,34 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val isFirstBootCompleted by viewModel.isFirstBootCompleted.collectAsState()
-                val isEditingPreferences by viewModel.isEditingPreferences.collectAsState()
                 val songLanguages by viewModel.songLanguages.collectAsState()
                 val appLanguage by viewModel.appLanguage.collectAsState()
                 val musicProvider by viewModel.musicProvider.collectAsState()
                 val userName by viewModel.userName.collectAsState()
 
-                if (isEditingPreferences) {
-                    BackHandler {
-                        viewModel.closePreferencesEditor()
-                    }
-                }
-
                 AnimatedContent(
-                    targetState = when {
-                        !isFirstBootCompleted || isEditingPreferences -> "ONBOARDING"
-                        else -> "MAIN"
-                    },
+                    targetState = !isFirstBootCompleted,
                     transitionSpec = { fadeIn() togetherWith fadeOut() },
                     label = "bootNavigation"
-                ) { screenState ->
-                    when (screenState) {
-                        "ONBOARDING" -> {
-                            PreferencesScreen(
-                                initialSongLanguages = songLanguages,
-                                initialAppLanguage = appLanguage,
-                                initialGenres = viewModel.prefs.selectedGenres,
-                                initialMusicProvider = musicProvider,
-                                initialUsername = userName,
-                                onSaveUsername = { viewModel.setUserName(it) },
-                                onComplete = { langs, appLang, genres, provider ->
-                                    viewModel.completeOnboarding(langs, appLang, genres, provider)
-                                },
-                                onBack = if (isEditingPreferences) {
-                                    { viewModel.closePreferencesEditor() }
-                                } else null
-                            )
-                        }
-                        else -> {
-                            MainAppScaffold(viewModel = viewModel)
-                        }
+                ) { needsOnboarding ->
+                    if (needsOnboarding) {
+                        PreferencesScreen(
+                            initialSongLanguages = songLanguages,
+                            initialAppLanguage = appLanguage,
+                            initialGenres = viewModel.prefs.selectedGenres,
+                            initialMusicProvider = musicProvider,
+                            initialUsername = userName,
+                            onSaveUsername = { viewModel.setUserName(it) },
+                            onComplete = { langs, appLang, genres, provider ->
+                                viewModel.completeOnboarding(langs, appLang, genres, provider)
+                            },
+                            onBack = null
+                        )
+                    } else {
+                        MainAppScaffold(viewModel = viewModel)
                     }
                 }
+            }
             }
         }
     }
@@ -196,10 +200,20 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun MainAppScaffold(viewModel: DiscoverViewModel) {
     val colors = TunelyxTheme.colors
+    val context = androidx.compose.ui.platform.LocalContext.current
     val view = LocalView.current
-    var currentTab by remember { mutableStateOf(MainTab.DISCOVER) }
+    var currentTab by rememberSaveable { mutableStateOf(MainTab.DISCOVER) }
+    val windowSpec = rememberTunelyxWindowSpec()
     val isPlaying by viewModel.audioEngine.isPlaying.collectAsState()
     val activeSubScreen by viewModel.activeSubScreen.collectAsState()
+    val isBlurEnabled by viewModel.isBlurEnabled.collectAsState()
+    val blurStrength by viewModel.blurStrength.collectAsState()
+    val isPowerSaveEnabled by viewModel.isPowerSaveEnabled.collectAsState()
+    val songLanguages by viewModel.songLanguages.collectAsState()
+    val appLanguage by viewModel.appLanguage.collectAsState()
+    val musicProvider by viewModel.musicProvider.collectAsState()
+    val updateCheckState by viewModel.updateCheckState.collectAsState()
+    val showUpdatePromptDialog by viewModel.showUpdatePromptDialog.collectAsState()
     val canUndoSwipe by viewModel.canUndoSwipe.collectAsState()
     val isHapticEnabled by viewModel.isHapticEnabled.collectAsState()
     val hapticIntensity by viewModel.hapticIntensity.collectAsState()
@@ -240,7 +254,7 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
     val inAppSaved by viewModel.inAppSaved.collectAsState()
     val historyRecords by viewModel.history.collectAsState()
     val activeDockTrack = playingTrack ?: discoverTrack
-    var showPlayingSongPopup by remember { mutableStateOf(false) }
+    var showPlayingSongPopup by rememberSaveable { mutableStateOf(false) }
 
     val navEasing = remember { CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
     val showSettingsLayer = activeSubScreen != ActiveSubScreen.NONE
@@ -255,6 +269,14 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
     var settingsLayerMounted by remember { mutableStateOf(showSettingsLayer) }
     var categoryLayerMounted by remember { mutableStateOf(activeCategory != null) }
 
+    val isHomeCoveredBySettings = settingsLayerMounted && settingsOffsetFraction.value <= 0.01f
+    val backdropState = rememberFrostedBackdropState(
+        enabled = isBlurEnabled && !isPowerSaveEnabled && !isHomeCoveredBySettings,
+        strength = blurStrength,
+        isDark = colors.isDark,
+        fallbackBackground = colors.bgBase
+    )
+
     val homeParallaxFraction = if (settingsLayerMounted) {
         1f - settingsOffsetFraction.value.coerceIn(0f, 1f)
     } else 0f
@@ -262,22 +284,54 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
         1f - categoryOffsetFraction.value.coerceIn(0f, 1f)
     } else 0f
 
-    LaunchedEffect(showSettingsLayer) {
+    LaunchedEffect(showSettingsLayer, isPowerSaveEnabled) {
         if (showSettingsLayer) {
             settingsLayerMounted = true
-            settingsOffsetFraction.animateTo(0f, tween(durationMillis = 270, easing = navEasing))
+            if (isPowerSaveEnabled) {
+                settingsOffsetFraction.snapTo(0f)
+            } else {
+                settingsOffsetFraction.animateTo(
+                    0f,
+                    spring(dampingRatio = 0.88f, stiffness = 460f)
+                )
+            }
         } else {
-            settingsOffsetFraction.animateTo(1f, tween(durationMillis = 220, easing = FastOutSlowInEasing))
+            if (settingsOffsetFraction.value < 0.999f) {
+                if (isPowerSaveEnabled) {
+                    settingsOffsetFraction.snapTo(1f)
+                } else {
+                    settingsOffsetFraction.animateTo(
+                        1f,
+                        spring(dampingRatio = 0.90f, stiffness = 500f)
+                    )
+                }
+            }
             settingsLayerMounted = false
         }
     }
 
-    LaunchedEffect(activeCategory) {
+    LaunchedEffect(activeCategory, isPowerSaveEnabled) {
         if (activeCategory != null) {
             categoryLayerMounted = true
-            categoryOffsetFraction.animateTo(0f, tween(durationMillis = 260, easing = navEasing))
+            if (isPowerSaveEnabled) {
+                categoryOffsetFraction.snapTo(0f)
+            } else {
+                categoryOffsetFraction.animateTo(
+                    0f,
+                    spring(dampingRatio = 0.88f, stiffness = 460f)
+                )
+            }
         } else {
-            categoryOffsetFraction.animateTo(1f, tween(durationMillis = 220, easing = FastOutSlowInEasing))
+            if (categoryOffsetFraction.value < 0.999f) {
+                if (isPowerSaveEnabled) {
+                    categoryOffsetFraction.snapTo(1f)
+                } else {
+                    categoryOffsetFraction.animateTo(
+                        1f,
+                        spring(dampingRatio = 0.90f, stiffness = 500f)
+                    )
+                }
+            }
             categoryLayerMounted = false
             retainedCategory = null
         }
@@ -288,9 +342,9 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
         val targetAnimatable = if (isCategoryOnTop) categoryOffsetFraction else settingsOffsetFraction
         try {
             progressFlow.collect { backEvent ->
-                targetAnimatable.snapTo((backEvent.progress * 0.44f).coerceIn(0f, 0.44f))
+                targetAnimatable.snapTo(backEvent.progress.coerceIn(0f, 0.92f))
             }
-            targetAnimatable.animateTo(1f, tween(durationMillis = 180, easing = FastOutSlowInEasing))
+            targetAnimatable.animateTo(1f, tween(durationMillis = 160, easing = FastOutSlowInEasing))
             viewModel.closeSubScreen()
         } catch (_: CancellationException) {
             targetAnimatable.animateTo(0f, tween(durationMillis = 180, easing = navEasing))
@@ -307,6 +361,10 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
         }
     }
 
+    CompositionLocalProvider(
+        LocalFrostedBackdrop provides backdropState,
+        LocalTunelyxWindowSpec provides windowSpec
+    ) {
     SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
         val rootSharedScope = this
 
@@ -317,7 +375,7 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
                 .graphicsLayer {
                     translationX = -size.width * 0.22f * homeParallaxFraction
                 },
-            containerColor = colors.bgBase,
+            containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets(0, 0, 0, 0)
         ) { paddingValues ->
             Box(
@@ -328,12 +386,19 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
+                        .recordFrostedBackdrop(backdropState)
+                        .background(colors.bgBase)
                         .statusBarsPadding()
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                            .padding(
+                                start = 20.dp,
+                                end = if (windowSpec.useSideChrome) windowSpec.rightRailWidth else 20.dp,
+                                top = if (windowSpec.isCompactHeight) 3.dp else 8.dp,
+                                bottom = if (windowSpec.isCompactHeight) 3.dp else 8.dp
+                            ),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -377,7 +442,11 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
                             Text(
                                 text = titleText,
                                 style = MaterialTheme.typography.headlineMedium,
-                                fontSize = if (isGreeting) 22.sp else MaterialTheme.typography.headlineMedium.fontSize,
+                                fontSize = when {
+                                    isGreeting -> if (windowSpec.isCompactHeight) 21.sp else 25.sp
+                                    windowSpec.isCompactHeight -> 24.sp
+                                    else -> 28.sp
+                                },
                                 color = colors.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -386,10 +455,8 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
 
                         GearSettingsButton(
                             onClick = {
-                                if (activeSubScreen == ActiveSubScreen.NONE) {
-                                    viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
-                                    viewModel.openSettings()
-                                }
+                                viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                                viewModel.openSettings()
                             },
                             touchSize = 32.dp,
                             iconSize = 20.dp,
@@ -402,33 +469,128 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
                     }
 
                     Box(modifier = Modifier.weight(1f)) {
-                        when (currentTab) {
-                            MainTab.DISCOVER -> DiscoverDeckScreen(viewModel = viewModel)
-                            MainTab.LIBRARY -> LibraryScreen(viewModel = viewModel)
-                            MainTab.YOU -> YouScreen(viewModel = viewModel)
+                        if (windowSpec.isLandscape) {
+                            AnimatedContent(
+                                targetState = currentTab,
+                                transitionSpec = {
+                                    (fadeIn(spring(dampingRatio = 0.88f, stiffness = 420f)) +
+                                        scaleIn(initialScale = 0.97f, animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f)))
+                                        .togetherWith(
+                                            fadeOut(spring(dampingRatio = 0.90f, stiffness = 460f)) +
+                                                scaleOut(targetScale = 0.98f, animationSpec = spring(dampingRatio = 0.90f, stiffness = 460f))
+                                        )
+                                },
+                                label = "landscapeTabSharedHost",
+                                modifier = Modifier.fillMaxSize()
+                            ) { tabState ->
+                                val tabAnimScope = this
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    when (tabState) {
+                                        MainTab.DISCOVER -> DiscoverDeckScreen(
+                                            viewModel = viewModel,
+                                            landscapeSharedScope = rootSharedScope,
+                                            landscapeAnimatedScope = tabAnimScope
+                                        )
+                                        MainTab.LIBRARY -> LibraryScreen(viewModel = viewModel)
+                                        MainTab.YOU -> YouScreen(viewModel = viewModel)
+                                    }
+                                    val landscapeFloatingTrack = activeDockTrack
+                                    if (tabState != MainTab.DISCOVER && landscapeFloatingTrack != null) {
+                                        LandscapeFloatingPlayerDock(
+                                            track = landscapeFloatingTrack,
+                                            isPlaying = isPlaying,
+                                            hasActiveAudioSession = playingTrack != null,
+                                            isImmersiveDockEnabled = isImmersiveDockEnabled,
+                                            isHapticEnabled = isHapticEnabled,
+                                            hapticIntensity = hapticIntensity,
+                                            sharedTransitionScope = rootSharedScope,
+                                            animatedVisibilityScope = tabAnimScope,
+                                            onTogglePlayPause = {
+                                                if (playingTrack != null) {
+                                                    if (isPlaying) viewModel.audioEngine.pause() else viewModel.audioEngine.resume()
+                                                } else {
+                                                    viewModel.audioEngine.playTrack(landscapeFloatingTrack)
+                                                }
+                                            },
+                                            onOpenPopup = {
+                                                viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                                                showPlayingSongPopup = !showPlayingSongPopup
+                                            },
+                                            modifier = Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .navigationBarsPadding()
+                                                .padding(bottom = 10.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            when (currentTab) {
+                                MainTab.DISCOVER -> DiscoverDeckScreen(viewModel = viewModel)
+                                MainTab.LIBRARY -> LibraryScreen(viewModel = viewModel)
+                                MainTab.YOU -> YouScreen(viewModel = viewModel)
+                            }
                         }
                     }
                 }
 
-                if (isImmersiveDockEnabled) {
+                val selectMainTab: (MainTab) -> Unit = { newTab ->
+                    if (newTab != currentTab) {
+                        viewModel.performHaptic(view, TunelyxHapticStyle.TICK)
+                    }
+                    if (newTab == MainTab.DISCOVER) {
+                        if (discoverTrack != null && playingTrack?.id == discoverTrack.id) {
+                            if (!isPlaying) viewModel.audioEngine.resume()
+                        } else {
+                            viewModel.audioEngine.stop()
+                            viewModel.currentTrack?.let { cardTrack ->
+                                viewModel.audioEngine.playTrack(cardTrack)
+                            }
+                        }
+                    }
+                    currentTab = newTab
+                }
+
+                if (windowSpec.useSideChrome) {
+                    AdaptiveSideRailChrome(
+                        currentTab = currentTab,
+                        onTabSelected = selectMainTab,
+                        isImmersiveDockEnabled = isImmersiveDockEnabled,
+                        showLabels = isDockShowLabelsEnabled,
+                        windowSpec = windowSpec,
+                        activeTrack = if (currentTab == MainTab.DISCOVER) discoverTrack else activeDockTrack,
+                        isPlaying = isPlaying,
+                        hasActiveAudioSession = playingTrack != null,
+                        activeDragDirectionFlow = viewModel.deckDragDirection,
+                        dragIntensityFlow = viewModel.deckDragIntensity,
+                        canUndo = canUndoSwipe,
+                        isHapticEnabled = isHapticEnabled,
+                        hapticIntensity = hapticIntensity,
+                        sharedTransitionScope = rootSharedScope,
+                        isPopupOpen = showPlayingSongPopup,
+                        isAutoScrollEnabled = isAutoScrollEnabled,
+                        onToggleAutoScroll = { viewModel.setAutoAdvanceEnabled(!isAutoScrollEnabled) },
+                        onActionUndo = { viewModel.undoLastSwipe() },
+                        onActionDislike = { viewModel.requestProgrammaticSwipe(SwipeDirection.DISLIKE) },
+                        onActionSkip = { viewModel.requestProgrammaticSwipe(SwipeDirection.SKIP_NEUTRAL) },
+                        onActionBookmark = { viewModel.requestProgrammaticSwipe(SwipeDirection.BOOKMARK_INAPP) },
+                        onActionLike = { viewModel.requestProgrammaticSwipe(SwipeDirection.LIKE) },
+                        onMiniPlayerTogglePlayPause = {
+                            if (isPlaying) viewModel.audioEngine.pause() else viewModel.audioEngine.resume()
+                        },
+                        onMiniPlayerMetaClick = {
+                            val barTrack = if (currentTab == MainTab.DISCOVER) discoverTrack else activeDockTrack
+                            if (barTrack != null) {
+                                viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                                showPlayingSongPopup = !showPlayingSongPopup
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.CenterEnd)
+                    )
+                } else if (isImmersiveDockEnabled) {
                     ImmersiveDock(
                         currentTab = currentTab,
-                        onTabSelected = { newTab ->
-                            if (newTab != currentTab) {
-                                viewModel.performHaptic(view, TunelyxHapticStyle.TICK)
-                            }
-                            if (newTab == MainTab.DISCOVER) {
-                                if (discoverTrack != null && playingTrack?.id == discoverTrack.id) {
-                                    if (!isPlaying) viewModel.audioEngine.resume()
-                                } else {
-                                    viewModel.audioEngine.stop()
-                                    viewModel.currentTrack?.let { cardTrack ->
-                                        viewModel.audioEngine.playTrack(cardTrack)
-                                    }
-                                }
-                            }
-                            currentTab = newTab
-                        },
+                        onTabSelected = selectMainTab,
                         activeTrack = activeDockTrack,
                         isPlaying = isPlaying,
                         hasActiveAudioSession = playingTrack != null,
@@ -452,7 +614,7 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
                         onMiniPlayerMetaClick = {
                             if (activeDockTrack != null) {
                                 viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
-                                showPlayingSongPopup = true
+                                showPlayingSongPopup = !showPlayingSongPopup
                             }
                         },
                         showLabels = isDockShowLabelsEnabled,
@@ -504,7 +666,7 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
                                 val barTrack = if (currentTab == MainTab.DISCOVER) discoverTrack else activeDockTrack
                                 if (barTrack != null) {
                                     viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
-                                    showPlayingSongPopup = true
+                                    showPlayingSongPopup = !showPlayingSongPopup
                                 }
                             },
                             modifier = Modifier.padding(bottom = barNavBottomPadding)
@@ -512,22 +674,7 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
                         FloatingBottomNav(
                             currentTab = currentTab,
                             showLabels = isDockShowLabelsEnabled,
-                            onTabSelected = { newTab ->
-                                if (newTab != currentTab) {
-                                    viewModel.performHaptic(view, TunelyxHapticStyle.TICK)
-                                }
-                                if (newTab == MainTab.DISCOVER) {
-                                    if (discoverTrack != null && playingTrack?.id != discoverTrack.id) {
-                                        viewModel.audioEngine.stop()
-                                        viewModel.currentTrack?.let { cardTrack ->
-                                            viewModel.audioEngine.playTrack(cardTrack)
-                                        }
-                                    } else if (discoverTrack != null && playingTrack?.id == discoverTrack.id && !isPlaying) {
-                                        viewModel.audioEngine.resume()
-                                    }
-                                }
-                                currentTab = newTab
-                            },
+                            onTabSelected = selectMainTab,
                             modifier = Modifier.padding(bottom = 6.dp)
                         )
                     }
@@ -621,6 +768,18 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
                     )
             ) {
                 when (visibleCategory) {
+                    ActiveSubScreen.PREFERENCES -> PreferencesScreen(
+                        initialSongLanguages = songLanguages,
+                        initialAppLanguage = appLanguage,
+                        initialGenres = viewModel.prefs.selectedGenres,
+                        initialMusicProvider = musicProvider,
+                        initialUsername = userName,
+                        onSaveUsername = { viewModel.setUserName(it) },
+                        onComplete = { langs, appLang, genres, provider ->
+                            viewModel.completeOnboarding(langs, appLang, genres, provider)
+                        },
+                        onBack = { viewModel.closeSubScreen() }
+                    )
                     ActiveSubScreen.APPEARANCE -> AppearanceScreen(
                         viewModel = viewModel,
                         onBack = { viewModel.closeSubScreen() }
@@ -660,7 +819,6 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
             track = popupTrack,
             viewModel = viewModel,
             canRemoveFromLibrary = canRemoveFromPopup,
-            sharedTransitionScope = rootSharedScope,
             onSeedRadio = { seedTrack ->
                 showPlayingSongPopup = false
                 viewModel.seedDiscoverFromTrack(seedTrack)
@@ -676,7 +834,16 @@ fun MainAppScaffold(viewModel: DiscoverViewModel) {
             },
             onDismiss = { showPlayingSongPopup = false }
         )
+
+        UpdatePromptDialogOverlay(
+            visible = showUpdatePromptDialog && updateCheckState is UpdateCheckState.Available,
+            updateInfo = updateCheckState as? UpdateCheckState.Available,
+            onUpdateClick = { viewModel.openReleaseInBrowser(context) },
+            onRemindLater = { viewModel.remindMeLaterUpdate() },
+            onNeverShowAgain = { viewModel.neverShowUpdateAgain() }
+        )
         }
+    }
     }
 }
 
@@ -706,20 +873,21 @@ private fun BarNavigationControl(
 ) {
     val colors = TunelyxTheme.colors
     val density = LocalDensity.current
+    val reducedMotion = LocalPowerSaveMode.current
 
     val isDiscover = currentTab == MainTab.DISCOVER
     val shouldShowBar = activeTrack != null
 
     val morphProgress by animateFloatAsState(
         targetValue = if (isDiscover) 0f else 1f,
-        animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
         label = "barNavMorphProgress"
     )
 
     AnimatedVisibility(
         visible = shouldShowBar,
-        enter = fadeIn(spring()) + expandVertically(spring()),
-        exit = fadeOut(tween(140)) + shrinkVertically(spring()),
+        enter = if (reducedMotion) fadeIn(snap()) else fadeIn(spring()) + expandVertically(spring()),
+        exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(140)) + shrinkVertically(spring()),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp)
@@ -736,9 +904,14 @@ private fun BarNavigationControl(
                     ambientColor = if (colors.isDark) Color(0xA0000000) else Color(0x22000000),
                     spotColor = if (colors.isDark) Color(0xFF000000) else Color(0x38000000)
                 )
-                .clip(barShape)
-                .background(colors.cardBg)
-                .border(1.dp, colors.borderSubtle, barShape)
+                .frostedGlass(
+                    shape = barShape,
+                    tint = colors.cardBg.copy(alpha = if (colors.isDark) 0.42f else 0.62f),
+                    fallbackTint = colors.cardBg,
+                    borderColor = colors.borderSubtle,
+                    borderWidth = 1.dp,
+                    radiusScale = 1.0f
+                )
                 .padding(horizontal = 12.dp),
             contentAlignment = Alignment.Center
         ) {

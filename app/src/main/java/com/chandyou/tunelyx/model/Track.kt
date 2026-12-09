@@ -1,5 +1,6 @@
 ﻿package com.chandyou.tunelyx.model
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 
 enum class Genre(val displayName: String, val baseColor: Color) {
@@ -120,6 +121,7 @@ enum class MusicProvider(val displayName: String) {
     }
 }
 
+@Immutable
 data class Track(
     val id: String,
     val title: String,

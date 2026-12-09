@@ -68,24 +68,6 @@ object ExternalPlayerHelper {
             displayName = "Amazon Music",
             primarySearchUri = { _, _, pathEncoded -> "https://music.amazon.com/search/$pathEncoded" },
             fallbackSearchUrl = { _, pathEncoded -> "https://music.amazon.com/search/$pathEncoded" }
-        ),
-        MusicAppDescriptor(
-            packageName = "com.bsbportal.music",
-            displayName = "Wynk Music",
-            primarySearchUri = { _, encoded, _ -> "https://wynk.in/music/search?q=$encoded" },
-            fallbackSearchUrl = { encoded, _ -> "https://wynk.in/music/search?q=$encoded" }
-        ),
-        MusicAppDescriptor(
-            packageName = "com.gaana",
-            displayName = "Gaana",
-            primarySearchUri = { _, _, pathEncoded -> "https://gaana.com/search/$pathEncoded" },
-            fallbackSearchUrl = { _, pathEncoded -> "https://gaana.com/search/$pathEncoded" }
-        ),
-        MusicAppDescriptor(
-            packageName = "com.soundcloud.android",
-            displayName = "SoundCloud",
-            primarySearchUri = { _, encoded, _ -> "https://soundcloud.com/search?q=$encoded" },
-            fallbackSearchUrl = { encoded, _ -> "https://soundcloud.com/search?q=$encoded" }
         )
     )
 

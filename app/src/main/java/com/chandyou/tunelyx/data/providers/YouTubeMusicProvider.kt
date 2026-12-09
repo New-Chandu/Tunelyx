@@ -15,6 +15,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 
 data class YtmStreamResolution(
@@ -36,7 +38,9 @@ object YouTubeMusicProvider : MusicProviderClient {
     private const val PLAYER_ENDPOINT = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
     private const val SONGS_FILTER_PARAMS = "EgWKAQIIAWo="
     private const val STREAM_TTL_MS = 3 * 60 * 60_000L
+    private const val UNPLAYABLE_TTL_MS = 15 * 60_000L
     private const val MAX_STREAM_CACHE = 80
+    private const val MAX_UNPLAYABLE_CACHE = 400
     private const val PREVIEW_IDEAL_BITRATE_BPS = 128_000
     private const val PREVIEW_MAX_PREFERRED_BITRATE_BPS = 160_000
 
@@ -74,6 +78,7 @@ object YouTubeMusicProvider : MusicProviderClient {
         }
     }
     private val urlUserAgentMap = ConcurrentHashMap<String, String>()
+    private val unplayableVideoCache = ConcurrentHashMap<String, Long>()
 
     fun userAgentForStreamUrl(url: String): String =
         urlUserAgentMap[url] ?: YTM_STREAM_USER_AGENT
@@ -182,6 +187,7 @@ object YouTubeMusicProvider : MusicProviderClient {
         }
 
         val allFiltered = ProviderNormalizer.filterTracksByExclusion(rawRes.tracks, exclusionFilter)
+            .filter(::isTrackEligibleForYtmPlayback)
         val finalTracks = allFiltered.take(limit)
         val filteredRatio = if (rawRes.tracks.isNotEmpty()) {
             (rawRes.tracks.size - allFiltered.size).toFloat() / rawRes.tracks.size.toFloat()
@@ -412,6 +418,11 @@ object YouTubeMusicProvider : MusicProviderClient {
             }
             val directUrl = extractBestAudioUrl(json)
             if (!directUrl.isNullOrBlank()) {
+                val probeResult = probeStreamUrlReachable(directUrl, profile.userAgent)
+                if (probeResult == false) {
+                    lastErr = "YT Music stream unavailable (HTTP blocked)."
+                    continue
+                }
                 val originalIdx = clientProfiles.indexOf(profile)
                 if (originalIdx >= 0) preferredPlayerProfileIdx = originalIdx
                 putCachedStreamUrl(videoId, directUrl, profile.userAgent, resolvedLengthSec)
@@ -438,32 +449,235 @@ object YouTubeMusicProvider : MusicProviderClient {
             }
         }
 
-        YtmStreamResolution(errorMessage = lastErr ?: "YT Music audio stream unavailable for this track right now.")
+        val errMsg = lastErr ?: "YT Music audio stream unavailable for this track right now."
+        if (isPermanentYtmUnplayableError(errMsg)) {
+            markVideoUnplayable(videoId)
+        }
+        YtmStreamResolution(errorMessage = errMsg)
     }
 
-    suspend fun resolveCrossProviderPreview(title: String, artist: String, language: String? = null): String? = withContext(Dispatchers.IO) {
+    /**
+     * Fast structural & local-cache check for YouTube Music tracks (valid `ytm://` video ID,
+     * song duration bounds, non-mix title/metadata, and not recently marked unplayable).
+     */
+    /**
+     * Probes the resolved stream URL with a tiny byte-range request (`bytes=0-1`).
+     * Returns `true` when HTTP 2xx confirms the stream is actually readable, `false` when HTTP 4xx/5xx
+     * rejects playback (e.g. 403 Forbidden), and `null` on transient network/timeout errors.
+     */
+    internal fun probeStreamUrlReachable(streamUrl: String, userAgent: String): Boolean? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(streamUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                connectTimeout = 1500
+                readTimeout = 2000
+                setRequestProperty("User-Agent", userAgent)
+                setRequestProperty("Range", "bytes=0-1")
+            }
+            val code = conn.responseCode
+            when {
+                code in 200..299 -> true
+                code in 400..499 || code in 500..599 -> false
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    internal fun isTrackEligibleForYtmPlayback(track: Track): Boolean {
+        if (track.provider != MusicProvider.YOUTUBE_MUSIC) return true
+        val vid = extractVideoId(track.previewUrl) ?: return false
+        if (!track.id.startsWith("ytm_") || vid.length !in 8..16) return false
+        if (isVideoMarkedUnplayable(vid)) return false
+        if (track.durationSeconds in 1..44 || track.durationSeconds > 450) return false
+        if (isCompilationOrMixTrack(track.title, track.artist, track.album.orEmpty(), track.durationSeconds)) return false
+        return true
+    }
+
+    fun isTrackKnownUnplayable(track: Track): Boolean {
+        if (track.provider != MusicProvider.YOUTUBE_MUSIC) return false
+        val vid = extractVideoId(track.previewUrl) ?: return true
+        return isVideoMarkedUnplayable(vid) || !isTrackEligibleForYtmPlayback(track)
+    }
+
+    /**
+     * Filters unavailable, non-song, or non-playable YouTube Music tracks BEFORE displaying cards
+     * to the user. Validates structural eligibility across the entire list and concurrently checks
+     * `/player` + fallback playability for up to [maxVerifyCount] unverified YTM front tracks,
+     * warming `streamCache` so surviving cards begin playback immediately.
+     */
+    suspend fun filterPlayableTracksBeforeDisplay(
+        tracks: List<Track>,
+        maxVerifyCount: Int = 5
+    ): List<Track> = withContext(Dispatchers.IO) {
+        if (tracks.isEmpty()) return@withContext emptyList()
+        val structurallyValid = tracks.filter(::isTrackEligibleForYtmPlayback)
+        if (maxVerifyCount <= 0 || remainingCooldownSeconds() > 0L) {
+            return@withContext structurallyValid
+        }
+
+        val toVerify = mutableListOf<Pair<Track, String>>()
+        for (track in structurallyValid) {
+            if (track.provider != MusicProvider.YOUTUBE_MUSIC) continue
+            val vid = extractVideoId(track.previewUrl) ?: continue
+            if (getCachedStreamEntry(vid) == null) {
+                toVerify.add(track to vid)
+                if (toVerify.size >= maxVerifyCount) break
+            }
+        }
+
+        if (toVerify.isEmpty()) return@withContext structurallyValid
+
+        val resolutions = coroutineScope {
+            toVerify.map { (track, vid) ->
+                async {
+                    val res = runCatching { resolveAudioStreamUrl(vid, track) }.getOrNull()
+                    vid to res
+                }
+            }.awaitAll().toMap()
+        }
+
+        val output = ArrayList<Track>(structurallyValid.size)
+        for (track in structurallyValid) {
+            if (track.provider != MusicProvider.YOUTUBE_MUSIC) {
+                output.add(track)
+                continue
+            }
+            val vid = extractVideoId(track.previewUrl) ?: continue
+            val cached = getCachedStreamEntry(vid)
+            if (cached != null) {
+                val enriched = if (track.durationSeconds <= 0 && cached.durationSeconds > 0) {
+                    track.copy(durationSeconds = cached.durationSeconds)
+                } else {
+                    track
+                }
+                output.add(enriched)
+                continue
+            }
+            val res = resolutions[vid]
+            when {
+                res != null && !res.streamUrl.isNullOrBlank() -> {
+                    val enriched = if (track.durationSeconds <= 0 && res.videoDurationSeconds > 0) {
+                        track.copy(durationSeconds = res.videoDurationSeconds)
+                    } else {
+                        track
+                    }
+                    output.add(enriched)
+                }
+                res != null && isPermanentYtmUnplayableError(res.errorMessage) -> {
+                    markVideoUnplayable(vid)
+                }
+                else -> {
+                    if (!isVideoMarkedUnplayable(vid)) {
+                        output.add(track)
+                    }
+                }
+            }
+        }
+        output
+    }
+
+    internal fun isPermanentYtmUnplayableError(errorMessage: String?): Boolean {
+        if (errorMessage.isNullOrBlank()) return false
+        if (errorMessage.contains("rate limit", ignoreCase = true) ||
+            errorMessage.contains("cooldown", ignoreCase = true) ||
+            errorMessage.contains("No internet", ignoreCase = true) ||
+            errorMessage.contains("timed out", ignoreCase = true) ||
+            errorMessage.contains("unreachable", ignoreCase = true)
+        ) {
+            return false
+        }
+        return errorMessage.contains("Filtered non-song", ignoreCase = true) ||
+            errorMessage.contains("Filtered invalid YT Music", ignoreCase = true) ||
+            errorMessage.contains("duration mismatch", ignoreCase = true) ||
+            errorMessage.contains("stream unavailable", ignoreCase = true) ||
+            errorMessage.contains("audio stream unavailable", ignoreCase = true)
+    }
+
+    internal fun isVideoMarkedUnplayable(videoId: String): Boolean {
+        val ts = unplayableVideoCache[videoId] ?: return false
+        if (System.currentTimeMillis() - ts > UNPLAYABLE_TTL_MS) {
+            unplayableVideoCache.remove(videoId, ts)
+            return false
+        }
+        return true
+    }
+
+    internal fun markVideoUnplayable(videoId: String) {
+        if (videoId.isBlank()) return
+        val now = System.currentTimeMillis()
+        if (unplayableVideoCache.size >= MAX_UNPLAYABLE_CACHE) {
+            val cutoff = now - UNPLAYABLE_TTL_MS
+            unplayableVideoCache.entries.removeIf { it.value < cutoff }
+            if (unplayableVideoCache.size >= MAX_UNPLAYABLE_CACHE) {
+                unplayableVideoCache.clear()
+            }
+        }
+        unplayableVideoCache[videoId] = now
+    }
+
+    fun isHighlightStreamUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        return url.contains("itunes.apple.com", ignoreCase = true) ||
+            url.contains("mzstatic.com", ignoreCase = true) ||
+            url.contains("_96_p", ignoreCase = true)
+    }
+
+    suspend fun resolveCrossProviderPreview(
+        title: String,
+        artist: String,
+        language: String? = null,
+        preferFullStreamOnly: Boolean = false
+    ): String? = withContext(Dispatchers.IO) {
         if (isCompilationOrMixTrack(title, artist)) return@withContext null
         val cleanTitle = cleanTrackTitle(title)
         val cleanArtist = artist.split(",").firstOrNull()?.trim() ?: artist
-        val cacheKey = "preview_cross::${cleanTitle.lowercase()}::${cleanArtist.lowercase()}"
+        val cachePrefix = if (preferFullStreamOnly) "preview_full" else "preview_cross"
+        val cacheKey = "$cachePrefix::${cleanTitle.lowercase()}::${cleanArtist.lowercase()}"
         getCachedStreamUrl(cacheKey)?.let { return@withContext it }
 
         val query = "$cleanTitle $cleanArtist".trim()
         if (query.isEmpty()) return@withContext null
         val langHint = if (!language.isNullOrBlank()) setOf(language) else emptySet()
 
-        // Prefer JioSaavn first because its streams start from 0:00 (matching full-track lyrics),
-        // falling back to iTunes 30s highlights only when JioSaavn has no match.
+        // Prefer JioSaavn full 0:00 streams first, then YTM full stream; fall back to iTunes only when full isn't required.
         val resolved = coroutineScope {
             val saavnDeferred = if (JioSaavnProvider.rateGuard.remainingCooldownSeconds() == 0L) {
                 async {
                     JioSaavnProvider.searchTracks(query = query, languages = langHint, limit = 6)
                         .tracks.firstOrNull { cand ->
-                            !cand.previewUrl.isNullOrBlank() &&
+                            val url = cand.previewUrl
+                            !url.isNullOrBlank() &&
+                                (!preferFullStreamOnly || !isHighlightStreamUrl(url)) &&
                                 ProviderNormalizer.isMatchingTrackCandidate(cleanTitle, artist, cand)
                         }?.previewUrl
                 }
             } else null
+
+            val saavnUrl = saavnDeferred?.await()
+            if (!saavnUrl.isNullOrBlank()) {
+                return@coroutineScope saavnUrl
+            }
+
+            if (preferFullStreamOnly) {
+                val ytmTrack = searchTracks(query = query, languages = langHint, limit = 5)
+                    .tracks.firstOrNull { cand ->
+                        ProviderNormalizer.isMatchingTrackCandidate(cleanTitle, artist, cand)
+                    }
+                val ytmVid = extractVideoId(ytmTrack?.previewUrl)
+                if (!ytmVid.isNullOrBlank()) {
+                    val ytmStream = resolveAudioStreamUrl(ytmVid, ytmTrack).streamUrl
+                    if (!ytmStream.isNullOrBlank()) {
+                        return@coroutineScope ytmStream
+                    }
+                }
+                return@coroutineScope null
+            }
 
             val itunesDeferred = if (ITunesProvider.rateGuard.remainingCooldownSeconds() == 0L) {
                 async {
@@ -475,7 +689,7 @@ object YouTubeMusicProvider : MusicProviderClient {
                 }
             } else null
 
-            saavnDeferred?.await() ?: itunesDeferred?.await()
+            itunesDeferred?.await()
         }
 
         if (!resolved.isNullOrBlank()) {
@@ -555,6 +769,9 @@ object YouTubeMusicProvider : MusicProviderClient {
         val tracks = mutableListOf<Track>()
         for (renderer in renderers) {
             val videoId = extractVideoIdFromRenderer(renderer) ?: continue
+            if (isVideoMarkedUnplayable(videoId)) continue
+            if (isGreyedOutOrDisabledRenderer(renderer)) continue
+            if (isUnsupportedMusicVideoType(renderer)) continue
             val flexCols = renderer.optJSONArray("flexColumns") ?: continue
             val title = extractColumnText(flexCols.optJSONObject(0))?.let { cleanTrackTitle(ProviderNormalizer.cleanHtmlEntities(it)) }
                 ?: continue
@@ -570,6 +787,9 @@ object YouTubeMusicProvider : MusicProviderClient {
                 fallbackLine = secondColText
             )
 
+            if (durationSec in 1..44 || durationSec > 450) {
+                continue
+            }
             if (isCompilationOrMixTrack(title, rawArtists, albumName, durationSec)) {
                 continue
             }
@@ -720,15 +940,73 @@ object YouTubeMusicProvider : MusicProviderClient {
         }
     }
 
+    internal fun isGreyedOutDisplayPolicy(policy: String?): Boolean =
+        policy.equals("MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT", ignoreCase = true)
+
+    internal fun isBlockedMusicVideoType(videoType: String?): Boolean =
+        !videoType.isNullOrBlank() && (
+            videoType == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE" ||
+                videoType == "MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK"
+            )
+
+    internal fun isExplicitVideoSubtitleText(subtitleText: String): Boolean {
+        val blockedTypes = setOf("video", "podcast", "episode", "interview", "audiobook", "live")
+        return subtitleText.split("•").any { it.trim().lowercase() in blockedTypes }
+    }
+
+    private fun isGreyedOutOrDisabledRenderer(renderer: JSONObject): Boolean {
+        if (isGreyedOutDisplayPolicy(renderer.optString("musicItemRendererDisplayPolicy"))) {
+            return true
+        }
+        val playRenderer = renderer.optJSONObject("overlay")
+            ?.optJSONObject("musicItemThumbnailOverlayRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("musicPlayButtonRenderer")
+        if (playRenderer?.optBoolean("disabled", false) == true) {
+            return true
+        }
+        return false
+    }
+
+    private fun isUnsupportedMusicVideoType(renderer: JSONObject): Boolean {
+        val overlayType = renderer.optJSONObject("overlay")
+            ?.optJSONObject("musicItemThumbnailOverlayRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("musicPlayButtonRenderer")
+            ?.optJSONObject("playNavigationEndpoint")
+            ?.optJSONObject("watchEndpoint")
+            ?.optJSONObject("watchEndpointMusicSupportedConfigs")
+            ?.optJSONObject("watchEndpointMusicConfig")
+            ?.optString("musicVideoType")
+        if (isBlockedMusicVideoType(overlayType)) {
+            return true
+        }
+        val firstColRuns = extractColumnRuns(renderer.optJSONArray("flexColumns")?.optJSONObject(0))
+        if (firstColRuns != null) {
+            for (i in 0 until firstColRuns.length()) {
+                val navType = firstColRuns.optJSONObject(i)
+                    ?.optJSONObject("navigationEndpoint")
+                    ?.optJSONObject("watchEndpoint")
+                    ?.optJSONObject("watchEndpointMusicSupportedConfigs")
+                    ?.optJSONObject("watchEndpointMusicConfig")
+                    ?.optString("musicVideoType")
+                if (isBlockedMusicVideoType(navType)) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     private fun isExplicitVideoRenderer(runs: JSONArray?, fallbackLine: String): Boolean {
-        val blockedTypes = setOf("video", "podcast", "episode", "interview", "audiobook")
+        val blockedTypes = setOf("video", "podcast", "episode", "interview", "audiobook", "live")
         if (runs != null) {
             for (i in 0 until runs.length()) {
                 val txt = runs.optJSONObject(i)?.optString("text")?.trim().orEmpty().lowercase()
                 if (txt in blockedTypes) return true
             }
         }
-        return fallbackLine.split("•").any { it.trim().lowercase() in blockedTypes }
+        return isExplicitVideoSubtitleText(fallbackLine)
     }
 
     fun isCompilationOrMixTrack(
@@ -948,6 +1226,7 @@ object YouTubeMusicProvider : MusicProviderClient {
     fun clearStreamCache() {
         streamCache.clear()
         urlUserAgentMap.clear()
+        unplayableVideoCache.clear()
         synchronized(squareArtworkCache) {
             squareArtworkCache.clear()
         }

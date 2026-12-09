@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,6 +56,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chandyou.tunelyx.model.MusicProvider
+import com.chandyou.tunelyx.ui.components.LocalTunelyxWindowSpec
 import com.chandyou.tunelyx.ui.components.appleOverscroll
 import com.chandyou.tunelyx.ui.theme.TunelyxIcons
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
@@ -79,6 +81,7 @@ fun FilterListScreen(
 
     var keywordInput by remember { mutableStateOf("") }
     var artistInput by remember { mutableStateOf("") }
+    val windowSpec = LocalTunelyxWindowSpec.current
 
     Column(
         modifier = modifier
@@ -87,10 +90,11 @@ fun FilterListScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding(),
-        horizontalAlignment = Alignment.Start
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(
             modifier = Modifier
+                .widthIn(max = windowSpec.maxSettingsWidth)
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .padding(top = 12.dp, bottom = 10.dp),
@@ -111,7 +115,7 @@ fun FilterListScreen(
             Text(
                 text = "Filter List",
                 style = MaterialTheme.typography.headlineMedium,
-                fontSize = 22.sp,
+                fontSize = 25.sp,
                 color = colors.textPrimary
             )
         }
@@ -119,6 +123,7 @@ fun FilterListScreen(
         Column(
             modifier = Modifier
                 .weight(1f)
+                .widthIn(max = windowSpec.maxSettingsWidth)
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .appleOverscroll()

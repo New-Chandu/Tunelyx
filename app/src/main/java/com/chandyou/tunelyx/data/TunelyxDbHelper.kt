@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.util.Log
 import androidx.compose.ui.graphics.Color
 import com.chandyou.tunelyx.model.Genre
 import com.chandyou.tunelyx.model.HistoryRecord
@@ -127,6 +128,39 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
         }
     }
 
+    /**
+     * Allows clean downgrade from a newer local schema (e.g. v3 without bpm/musical_key)
+     * back to v2 without losing any saved tracks, history, or cached deck entries.
+     */
+    override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        ensureColumnExists(db, TABLE_SAVED_TRACKS, COL_BPM, "INTEGER")
+        ensureColumnExists(db, TABLE_SAVED_TRACKS, COL_KEY, "TEXT")
+        ensureColumnExists(db, TABLE_CACHED_DECK, COL_BPM, "INTEGER")
+        ensureColumnExists(db, TABLE_CACHED_DECK, COL_KEY, "TEXT")
+        onCreate(db)
+    }
+
+    private fun ensureColumnExists(
+        db: SQLiteDatabase,
+        tableName: String,
+        columnName: String,
+        columnDefinition: String
+    ) {
+        var exists = false
+        db.rawQuery("PRAGMA table_info($tableName)", null).use { cursor ->
+            val nameIdx = cursor.getColumnIndex("name")
+            while (nameIdx >= 0 && cursor.moveToNext()) {
+                if (cursor.getString(nameIdx) == columnName) {
+                    exists = true
+                    break
+                }
+            }
+        }
+        if (!exists) {
+            db.execSQL("ALTER TABLE $tableName ADD COLUMN $columnName $columnDefinition")
+        }
+    }
+
     // --- Saved Tracks Operations ---
 
     @Synchronized
@@ -145,9 +179,12 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
     @Synchronized
     fun insertSavedTracks(tracks: List<Track>) {
         if (tracks.isEmpty()) return
-        val db = writableDatabase
-        db.beginTransaction()
+        var db: SQLiteDatabase? = null
+        var inTx = false
         try {
+            db = writableDatabase
+            db.beginTransaction()
+            inTx = true
             tracks.forEach { track ->
                 db.insertWithOnConflict(
                     TABLE_SAVED_TRACKS,
@@ -157,17 +194,21 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
                 )
             }
             db.setTransactionSuccessful()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e("TunelyxDbHelper", "Failed inserting saved tracks", e)
         } finally {
-            runCatching { db.endTransaction() }
+            if (inTx) runCatching { db?.endTransaction() }
         }
     }
 
     @Synchronized
     fun replaceAllSavedTracks(tracks: List<Track>) {
-        val db = writableDatabase
-        db.beginTransaction()
+        var db: SQLiteDatabase? = null
+        var inTx = false
         try {
+            db = writableDatabase
+            db.beginTransaction()
+            inTx = true
             db.delete(TABLE_SAVED_TRACKS, null, null)
             tracks.forEach { track ->
                 db.insertWithOnConflict(
@@ -178,9 +219,10 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
                 )
             }
             db.setTransactionSuccessful()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e("TunelyxDbHelper", "Failed replacing saved tracks", e)
         } finally {
-            runCatching { db.endTransaction() }
+            if (inTx) runCatching { db?.endTransaction() }
         }
     }
 
@@ -234,9 +276,12 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
     @Synchronized
     fun insertHistoryMap(historyMap: Map<String, HistoryRecord>) {
         if (historyMap.isEmpty()) return
-        val db = writableDatabase
-        db.beginTransaction()
+        var db: SQLiteDatabase? = null
+        var inTx = false
         try {
+            db = writableDatabase
+            db.beginTransaction()
+            inTx = true
             historyMap.values.forEach { record ->
                 db.insertWithOnConflict(
                     TABLE_HISTORY,
@@ -246,17 +291,21 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
                 )
             }
             db.setTransactionSuccessful()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e("TunelyxDbHelper", "Failed inserting history map", e)
         } finally {
-            runCatching { db.endTransaction() }
+            if (inTx) runCatching { db?.endTransaction() }
         }
     }
 
     @Synchronized
     fun replaceAllHistory(historyMap: Map<String, HistoryRecord>) {
-        val db = writableDatabase
-        db.beginTransaction()
+        var db: SQLiteDatabase? = null
+        var inTx = false
         try {
+            db = writableDatabase
+            db.beginTransaction()
+            inTx = true
             db.delete(TABLE_HISTORY, null, null)
             historyMap.values.forEach { record ->
                 db.insertWithOnConflict(
@@ -267,9 +316,10 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
                 )
             }
             db.setTransactionSuccessful()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e("TunelyxDbHelper", "Failed replacing history", e)
         } finally {
-            runCatching { db.endTransaction() }
+            if (inTx) runCatching { db?.endTransaction() }
         }
     }
 
@@ -356,9 +406,12 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
      */
     @Synchronized
     fun clearSavedTracksAndHistoryForAction(action: SwipeDirection, extraTrackIds: Collection<String> = emptyList()) {
-        val db = writableDatabase
-        db.beginTransaction()
+        var db: SQLiteDatabase? = null
+        var inTx = false
         try {
+            db = writableDatabase
+            db.beginTransaction()
+            inTx = true
             db.execSQL(
                 "DELETE FROM $TABLE_SAVED_TRACKS WHERE $COL_ID IN (SELECT $COL_HIST_TRACK_ID FROM $TABLE_HISTORY WHERE $COL_HIST_ACTION = ?)",
                 arrayOf(action.name)
@@ -371,24 +424,29 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
             }
             db.delete(TABLE_HISTORY, "$COL_HIST_ACTION = ?", arrayOf(action.name))
             db.setTransactionSuccessful()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e("TunelyxDbHelper", "Failed clearing saved tracks and history for action", e)
         } finally {
-            runCatching { db.endTransaction() }
+            if (inTx) runCatching { db?.endTransaction() }
         }
     }
 
     @Synchronized
     fun clearAllUserTables() {
-        val db = writableDatabase
-        db.beginTransaction()
+        var db: SQLiteDatabase? = null
+        var inTx = false
         try {
+            db = writableDatabase
+            db.beginTransaction()
+            inTx = true
             db.delete(TABLE_HISTORY, null, null)
             db.delete(TABLE_SAVED_TRACKS, null, null)
             db.delete(TABLE_CACHED_DECK, null, null)
             db.setTransactionSuccessful()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e("TunelyxDbHelper", "Failed clearing user tables", e)
         } finally {
-            runCatching { db.endTransaction() }
+            if (inTx) runCatching { db?.endTransaction() }
         }
     }
 
@@ -396,9 +454,12 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
 
     @Synchronized
     fun saveCachedDeck(moodName: String, tracks: List<Track>) {
-        val db = writableDatabase
-        db.beginTransaction()
+        var db: SQLiteDatabase? = null
+        var inTx = false
         try {
+            db = writableDatabase
+            db.beginTransaction()
+            inTx = true
             db.delete(TABLE_CACHED_DECK, "$COL_CACHE_MOOD = ?", arrayOf(moodName))
             tracks.take(35).forEachIndexed { index, track ->
                 val values = ContentValues().apply {
@@ -421,9 +482,10 @@ open class TunelyxDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
                 db.insertWithOnConflict(TABLE_CACHED_DECK, null, values, SQLiteDatabase.CONFLICT_REPLACE)
             }
             db.setTransactionSuccessful()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e("TunelyxDbHelper", "Failed saving cached deck", e)
         } finally {
-            runCatching { db.endTransaction() }
+            if (inTx) runCatching { db?.endTransaction() }
         }
     }
 

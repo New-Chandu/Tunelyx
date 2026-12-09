@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 import com.chandyou.tunelyx.data.ExternalPlayerHelper
 import com.chandyou.tunelyx.data.LyricLine
 import com.chandyou.tunelyx.data.LyricWord
+import com.chandyou.tunelyx.data.LyricsProvider
 import com.chandyou.tunelyx.data.LyricsRepository
 import com.chandyou.tunelyx.data.LyricsTranslateTarget
 import com.chandyou.tunelyx.data.LyricsTransliterator
@@ -17,8 +18,13 @@ import com.chandyou.tunelyx.data.providers.YouTubeMusicProvider
 import com.chandyou.tunelyx.discord.DiscordPresenceCoordinator
 import com.chandyou.tunelyx.discord.DiscordRpcConfig
 import com.chandyou.tunelyx.discord.DiscordSecureStore
+import com.chandyou.tunelyx.ui.components.BlurStrength
+import com.chandyou.tunelyx.ui.components.TunelyxWindowClass
+import com.chandyou.tunelyx.ui.components.computeWindowSpec
+import com.chandyou.tunelyx.ui.screens.discover.isMusicOnlyLyricText
 import com.chandyou.tunelyx.viewmodel.TunelyxGreetingFormatter
 import java.time.LocalDate
+import java.util.Base64
 import com.chandyou.tunelyx.model.Genre
 import com.chandyou.tunelyx.model.HistoryRecord
 import com.chandyou.tunelyx.model.MusicProvider
@@ -795,5 +801,217 @@ class SearchAndTasteTest {
         assertTrue(spotifyWeb.startsWith("https://open.spotify.com/search/"))
         val ytmWeb = ExternalPlayerHelper.preferredPlayerWebUrl(track, "com.google.android.apps.youtube.music")
         assertEquals("https://music.youtube.com/watch?v=xyz", ytmWeb)
+
+        val optionPackages = ExternalPlayerHelper.ALL_PLAYER_OPTIONS.map { it.packageName }.toSet()
+        assertFalse(optionPackages.contains("com.bsbportal.music"))
+        assertFalse(optionPackages.contains("com.gaana"))
+        assertFalse(optionPackages.contains("com.soundcloud.android"))
+        assertTrue(optionPackages.contains("com.spotify.music"))
+    }
+
+    @Test
+    fun musicNoteDetectorAndLyricsLatencyOffset_workAccurately() {
+        assertTrue(isMusicOnlyLyricText("♪"))
+        assertTrue(isMusicOnlyLyricText("[Instrumental]"))
+        assertTrue(isMusicOnlyLyricText("..."))
+        assertFalse(isMusicOnlyLyricText("Kesariya tera"))
+
+        val lyrics = TrackLyrics(
+            trackId = "sync_test",
+            lines = listOf(
+                LyricLine(5_000L, "Line one"),
+                LyricLine(9_000L, "Line two")
+            ),
+            isSynced = true,
+            source = "LRCLIB"
+        )
+        // At 4600ms with 0ms offset -> still intro (-1); with +500ms offset -> Line one (0)
+        assertEquals(-1, lyrics.activeLineIndex((4_600L + 0).coerceAtLeast(0L)))
+        assertEquals(0, lyrics.activeLineIndex((4_600L + 500).coerceAtLeast(0L)))
+        // At 9200ms with -500ms offset -> holds Line one (0) instead of jumping early
+        assertEquals(0, lyrics.activeLineIndex((9_200L - 500).coerceAtLeast(0L)))
+
+        assertEquals(listOf("Subtle", "Balanced", "Deep"), BlurStrength.entries.map { it.displayName })
+        assertTrue(BlurStrength.SUBTLE.radiusDp < BlurStrength.BALANCED.radiusDp)
+        assertTrue(BlurStrength.BALANCED.radiusDp < BlurStrength.DEEP.radiusDp)
+    }
+
+    @Test
+    fun youtubeMusicProvider_searchAndPreDisplayFilters_excludeUnavailableAndNonSongTracks() {
+        YouTubeMusicProvider.clearStreamCache()
+
+        // Search-level structural predicates reject unavailable/greyed-out & non-song YTM entries
+        assertTrue(YouTubeMusicProvider.isGreyedOutDisplayPolicy("MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT"))
+        assertFalse(YouTubeMusicProvider.isGreyedOutDisplayPolicy("MUSIC_ITEM_RENDERER_DISPLAY_POLICY_DEFAULT"))
+        assertTrue(YouTubeMusicProvider.isBlockedMusicVideoType("MUSIC_VIDEO_TYPE_PODCAST_EPISODE"))
+        assertTrue(YouTubeMusicProvider.isBlockedMusicVideoType("MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK"))
+        assertFalse(YouTubeMusicProvider.isBlockedMusicVideoType("MUSIC_VIDEO_TYPE_ATV"))
+        assertTrue(YouTubeMusicProvider.isExplicitVideoSubtitleText("Podcast • Host • 4:00"))
+        assertTrue(YouTubeMusicProvider.isExplicitVideoSubtitleText("Live • Artist • 3:40"))
+        assertFalse(YouTubeMusicProvider.isExplicitVideoSubtitleText("Song • Arijit Singh • 3:45"))
+
+        YouTubeMusicProvider.markVideoUnplayable("deadTrack11")
+        val validYtm = Track(
+            id = "ytm_validSong11",
+            title = "Apna Bana Le",
+            artist = "Arijit Singh",
+            genre = Genre.BOLLYWOOD,
+            durationSeconds = 225,
+            previewUrl = "ytm://validSong11",
+            coverGradient = listOf(Color.Black, Color.DarkGray),
+            glowColor = Color.Green,
+            provider = MusicProvider.YOUTUBE_MUSIC
+        )
+        val deadYtm = validYtm.copy(id = "ytm_deadTrack11", title = "Unavailable Song", previewUrl = "ytm://deadTrack11")
+        val shortYtm = validYtm.copy(id = "ytm_short111111", title = "Intro Clip", previewUrl = "ytm://short111111", durationSeconds = 25)
+        val nonYtmUri = validYtm.copy(id = "ytm_badUri11111", title = "Non YTM Preview", previewUrl = "")
+        val saavnTrack = track("saavn_1", "Kesariya", "Arijit Singh", MusicProvider.JIOSAAVN)
+
+        assertTrue(YouTubeMusicProvider.isTrackEligibleForYtmPlayback(validYtm))
+        assertTrue(YouTubeMusicProvider.isTrackKnownUnplayable(deadYtm))
+        assertFalse(YouTubeMusicProvider.isTrackEligibleForYtmPlayback(shortYtm))
+        assertFalse(YouTubeMusicProvider.isTrackEligibleForYtmPlayback(nonYtmUri))
+
+        val filtered = kotlinx.coroutines.runBlocking {
+            YouTubeMusicProvider.filterPlayableTracksBeforeDisplay(
+                listOf(validYtm, deadYtm, shortYtm, nonYtmUri, saavnTrack),
+                maxVerifyCount = 0
+            )
+        }
+        assertEquals(listOf("ytm_validSong11", "saavn_1"), filtered.map { it.id })
+
+        assertTrue(YouTubeMusicProvider.isPermanentYtmUnplayableError("Filtered non-song YT Music item."))
+        assertTrue(YouTubeMusicProvider.isPermanentYtmUnplayableError("YT Music stream unavailable: This video is unavailable"))
+        assertFalse(YouTubeMusicProvider.isPermanentYtmUnplayableError("No internet or audio server unreachable."))
+        assertFalse(YouTubeMusicProvider.isPermanentYtmUnplayableError("YT Music rate limit reached (30s)."))
+
+        YouTubeMusicProvider.clearStreamCache()
+    }
+
+    @Test
+    fun adaptiveWindowSpec_computesExpectedLayoutAcrossFormFactors() {
+        val portraitPhone = computeWindowSpec(widthDp = 412, heightDp = 915)
+        assertEquals(TunelyxWindowClass.COMPACT, portraitPhone.widthClass)
+        assertFalse(portraitPhone.isLandscape)
+        assertFalse(portraitPhone.isCompactHeight)
+        assertFalse(portraitPhone.useSideChrome)
+        assertFalse(portraitPhone.useTwoPanePopup)
+        assertEquals(1, portraitPhone.libraryGridColumns)
+        assertEquals(1, portraitPhone.searchGridColumns)
+
+        val landscapePhone = computeWindowSpec(widthDp = 844, heightDp = 390)
+        assertEquals(TunelyxWindowClass.EXPANDED, landscapePhone.widthClass)
+        assertTrue(landscapePhone.isLandscape)
+        assertTrue(landscapePhone.isCompactHeight)
+        assertTrue(landscapePhone.useSideChrome)
+        assertTrue(landscapePhone.useTwoPanePopup)
+        assertEquals(2, landscapePhone.libraryGridColumns)
+        assertEquals(2, landscapePhone.searchGridColumns)
+        assertTrue(landscapePhone.leftRailWidthDp > 0)
+        assertTrue(landscapePhone.rightRailWidthDp > 0)
+
+        val unfoldedOrWindow = computeWindowSpec(widthDp = 660, heightDp = 700)
+        assertEquals(TunelyxWindowClass.MEDIUM, unfoldedOrWindow.widthClass)
+        assertFalse(unfoldedOrWindow.isCompactHeight)
+        assertTrue(unfoldedOrWindow.useSideChrome)
+        assertTrue(unfoldedOrWindow.useTwoPanePopup)
+
+        val tabletExpanded = computeWindowSpec(widthDp = 1280, heightDp = 800)
+        assertEquals(TunelyxWindowClass.EXPANDED, tabletExpanded.widthClass)
+        assertTrue(tabletExpanded.isLandscape)
+        assertFalse(tabletExpanded.isCompactHeight)
+        assertTrue(tabletExpanded.useSideChrome)
+        assertEquals(3, tabletExpanded.libraryGridColumns)
+        assertEquals(2, tabletExpanded.searchGridColumns)
+    }
+
+    @Test
+    fun lyricsProviders_strictSyncedEnforcementAndNewProvidersWorkForHindiAndInternationalSources() {
+        assertTrue(LyricsProvider.entries.all { it.supportsSynced })
+
+        val customOrder = listOf(LyricsProvider.QQ_MUSIC, LyricsProvider.YT_CAPTIONS, LyricsProvider.NETEASE, LyricsProvider.LRCLIB)
+        val customEnabled = setOf(LyricsProvider.QQ_MUSIC, LyricsProvider.NETEASE)
+        val active = LyricsRepository.orderedActiveProviders(customOrder, customEnabled)
+        assertEquals(listOf(LyricsProvider.QQ_MUSIC, LyricsProvider.NETEASE), active)
+
+        val hindiTrack = Track(
+            id = "saavn_hindi_1",
+            title = "Apna Bana Le (From \"Bhediya\")",
+            artist = "Arijit Singh, Sachin-Jigar",
+            genre = Genre.BOLLYWOOD,
+            durationSeconds = 261,
+            previewUrl = "https://example.com/p.mp3",
+            coverGradient = listOf(Color.Black, Color.DarkGray),
+            glowColor = Color.Green,
+            provider = MusicProvider.JIOSAAVN,
+            album = "Bhediya"
+        )
+
+        // Strict synced check: unsynced plain lyrics must NEVER be returned
+        val unsyncedPlainOnly = "Tu mera koi na hoke bhi kuch laage\nKiya re jo bhi toone kaise kiya re\nApna bana le piya"
+        assertEquals(null, LyricsRepository.parseSyncedOrPlainText(hindiTrack.id, unsyncedPlainOnly, "NetEase", 261))
+        assertEquals(null, LyricsRepository.parseSyncedOrPlainText(hindiTrack.id, "[00:12.00] Single synced line", "LRCLIB", 261))
+
+        val netEaseRawLrc = "[00:00.00] 作词 : Amitabh Bhattacharya\n" +
+            "[00:12.50] Tu mera koi na hoke bhi kuch laage\n" +
+            "[00:18.20] Kiya re jo bhi toone kaise kiya re\n" +
+            "[00:24.00] Jiya ko mere baandh aise liya re"
+        val parsedNetEase = LyricsRepository.parseSyncedOrPlainText(hindiTrack.id, netEaseRawLrc, "NetEase", 261)
+        assertEquals("NetEase", parsedNetEase?.source)
+        assertTrue(parsedNetEase?.isSynced == true)
+        assertEquals(3, parsedNetEase?.lines?.size)
+        assertEquals("Tu mera koi na hoke bhi kuch laage", parsedNetEase?.lines?.first()?.text)
+
+        // QQ Music Base64 synced LRC parsing with entity unescaping
+        val qqLrc = "[00:05.00] Tu mera &apos;apna&apos; saathi\n[00:11.00] Dil ki ye baat hai\n[00:17.50] Saath mere chalna"
+        val qqB64 = Base64.getEncoder().encodeToString(qqLrc.toByteArray(Charsets.UTF_8))
+        val parsedQq = LyricsRepository.decodeQqBase64LrcContent(hindiTrack.id, qqB64, 261)
+        assertEquals("QQ Music", parsedQq?.source)
+        assertTrue(parsedQq?.isSynced == true)
+        assertEquals(3, parsedQq?.lines?.size)
+        assertEquals("Tu mera 'apna' saathi", parsedQq?.lines?.first()?.text)
+
+        // YT Captions cue builder filters non-lyric markers and preserves synced word timings
+        val captionCues = listOf(
+            Triple(1200L, 3200L, listOf(0L to "[Music]")),
+            Triple(4000L, 7200L, listOf(0L to "Tu", 350L to "mera")),
+            Triple(8200L, 11300L, listOf(0L to "Kiya re kaise")),
+            Triple(12500L, 15500L, listOf(0L to "Apna bana le"))
+        )
+        val parsedCaptions = LyricsRepository.buildYoutubeCaptionTrackLines(hindiTrack.id, captionCues, 261)
+        assertEquals("YT Captions", parsedCaptions?.source)
+        assertTrue(parsedCaptions?.isSynced == true)
+        assertEquals(3, parsedCaptions?.lines?.size)
+        assertEquals(4000L, parsedCaptions?.lines?.first()?.timestampMs)
+        assertEquals(2, parsedCaptions?.lines?.first()?.words?.size)
+
+        // KuGou Base64 LRC still works cleanly
+        val lrcRaw = "[00:08.00] Line one\n[00:14.00] Line two\n[00:20.00] Line three"
+        val encoded = Base64.getEncoder().encodeToString(lrcRaw.toByteArray(Charsets.UTF_8))
+        val parsedKugou = LyricsRepository.decodeBase64Lrc(hindiTrack.id, encoded, 261)
+        assertEquals("KuGou", parsedKugou?.source)
+        assertTrue(parsedKugou?.isSynced == true)
+        assertEquals(3, parsedKugou?.lines?.size)
+
+        // Verify Search group prefers 0:00 full JioSaavn stream over iTunes highlight snippet for synced lyrics alignment
+        val itunesHighlight = hindiTrack.copy(
+            id = "itunes_1",
+            provider = MusicProvider.ITUNES,
+            previewUrl = "https://audio-ssl.itunes.apple.com/itunes-assets/sample.m4a"
+        )
+        val saavnFull = hindiTrack.copy(
+            id = "saavn_1",
+            provider = MusicProvider.JIOSAAVN,
+            previewUrl = "https://aac.saavncdn.com/123/song_320.mp4"
+        )
+        val group = com.chandyou.tunelyx.data.TrackSearchGroup(
+            primaryTrack = itunesHighlight,
+            matchedProviders = setOf(MusicProvider.ITUNES, MusicProvider.JIOSAAVN),
+            tracksByProvider = mapOf(
+                MusicProvider.ITUNES to itunesHighlight,
+                MusicProvider.JIOSAAVN to saavnFull
+            )
+        )
+        assertEquals(MusicProvider.JIOSAAVN, group.bestPlayableTrack().provider)
     }
 }

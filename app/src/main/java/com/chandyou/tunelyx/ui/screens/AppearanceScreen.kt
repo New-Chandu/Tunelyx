@@ -1,8 +1,14 @@
 ﻿package com.chandyou.tunelyx.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -28,6 +35,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -43,6 +52,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chandyou.tunelyx.ui.theme.AccentColorPreset
+import com.chandyou.tunelyx.ui.components.BlurStrength
+import com.chandyou.tunelyx.ui.components.LocalTunelyxWindowSpec
 import com.chandyou.tunelyx.ui.components.appleOverscroll
 import com.chandyou.tunelyx.ui.theme.TunelyxIcons
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
@@ -61,19 +72,25 @@ fun AppearanceScreen(
     val isImmersiveMode by viewModel.isImmersiveMode.collectAsState()
     val isImmersiveDockEnabled by viewModel.isImmersiveDockEnabled.collectAsState()
     val isDockShowLabelsEnabled by viewModel.isDockShowLabelsEnabled.collectAsState()
+    val isBlurEnabled by viewModel.isBlurEnabled.collectAsState()
+    val blurStrength by viewModel.blurStrength.collectAsState()
+    val isPowerSaveEnabled by viewModel.isPowerSaveEnabled.collectAsState()
     val view = LocalView.current
 
     val dividerColor = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.08f else 0.10f)
+    val windowSpec = LocalTunelyxWindowSpec.current
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(colors.bgBase)
             .statusBarsPadding()
-            .navigationBarsPadding()
+            .navigationBarsPadding(),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(
             modifier = Modifier
+                .widthIn(max = windowSpec.maxSettingsWidth)
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .padding(top = 12.dp, bottom = 10.dp),
@@ -94,7 +111,7 @@ fun AppearanceScreen(
             Text(
                 text = "Appearance",
                 style = MaterialTheme.typography.headlineMedium,
-                fontSize = 22.sp,
+                fontSize = 25.sp,
                 color = colors.textPrimary
             )
         }
@@ -102,6 +119,7 @@ fun AppearanceScreen(
         Column(
             modifier = Modifier
                 .weight(1f)
+                .widthIn(max = windowSpec.maxSettingsWidth)
                 .fillMaxWidth()
                 .appleOverscroll()
                 .verticalScroll(rememberScrollState())
@@ -363,6 +381,126 @@ fun AppearanceScreen(
                 },
                 modifier = Modifier.weight(1f)
             )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+        HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // 6. Power Save (disables animations, blur & haptics; keeps preloading intact)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    val next = !isPowerSaveEnabled
+                    viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                    viewModel.setPowerSaveEnabled(next)
+                }
+                .padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Power Save",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = colors.textPrimary
+            )
+            Switch(
+                checked = isPowerSaveEnabled,
+                onCheckedChange = { enabled ->
+                    viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                    viewModel.setPowerSaveEnabled(enabled)
+                },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = colors.onAccent,
+                    checkedTrackColor = colors.accentGreen,
+                    checkedBorderColor = colors.accentGreen,
+                    uncheckedThumbColor = colors.textSecondary,
+                    uncheckedTrackColor = colors.bgBase,
+                    uncheckedBorderColor = colors.borderFocus
+                )
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // 7. Frosted Blur
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    val next = !isBlurEnabled
+                    viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                    viewModel.setBlurEnabled(next)
+                }
+                .padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Frosted Blur",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = colors.textPrimary
+            )
+            Switch(
+                checked = isBlurEnabled,
+                onCheckedChange = { enabled ->
+                    viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                    viewModel.setBlurEnabled(enabled)
+                },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = colors.onAccent,
+                    checkedTrackColor = colors.accentGreen,
+                    checkedBorderColor = colors.accentGreen,
+                    uncheckedThumbColor = colors.textSecondary,
+                    uncheckedTrackColor = colors.bgBase,
+                    uncheckedBorderColor = colors.borderFocus
+                )
+            )
+        }
+
+        AnimatedVisibility(
+            visible = isBlurEnabled,
+            enter = fadeIn(tween(180)) + expandVertically(tween(200)),
+            exit = fadeOut(tween(140)) + shrinkVertically(tween(160))
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "BLUR INTENSITY",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textSecondary,
+                    letterSpacing = 0.8.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .clip(CircleShape)
+                        .background(colors.bgSurfaceElevated)
+                        .border(0.8.dp, colors.borderSubtle, CircleShape)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    BlurStrength.entries.forEach { preset ->
+                        AppearanceSegmentButton(
+                            text = preset.displayName,
+                            isSelected = blurStrength == preset,
+                            onClick = {
+                                viewModel.performHaptic(view, TunelyxHapticStyle.CLICK)
+                                viewModel.setBlurStrength(preset)
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(28.dp))

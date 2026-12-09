@@ -550,6 +550,26 @@ class AudioPreviewEngine(
             return
         }
 
+        if (YouTubeMusicProvider.isHighlightStreamUrl(rawUrl) || track.provider == MusicProvider.ITUNES) {
+            streamLoadJob = scope.launch {
+                val alignedStream = runCatching {
+                    YouTubeMusicProvider.resolveCrossProviderPreview(
+                        title = track.title,
+                        artist = track.artist,
+                        language = track.language,
+                        preferFullStreamOnly = true
+                    )
+                }.getOrNull()
+                if (_currentTrack.value?.id != track.id) return@launch
+                if (!alignedStream.isNullOrBlank() && !YouTubeMusicProvider.isHighlightStreamUrl(alignedStream)) {
+                    startExoPlayerWithUri(track, alignedStream)
+                } else {
+                    startExoPlayerWithUri(track, rawUrl)
+                }
+            }
+            return
+        }
+
         if (YouTubeMusicProvider.isYtmPreviewUri(rawUrl)) {
             val videoId = YouTubeMusicProvider.extractVideoId(rawUrl)
             if (videoId == null) {
@@ -610,10 +630,8 @@ class AudioPreviewEngine(
 
     private fun startExoPlayerWithUri(track: Track, streamUri: String) {
         try {
-            val isClipHighlight = streamUri.contains("itunes.apple.com", ignoreCase = true) ||
-                streamUri.contains("mzstatic.com", ignoreCase = true) ||
-                streamUri.contains("_96_p", ignoreCase = true) ||
-                (track.provider == MusicProvider.ITUNES && !streamUri.contains("saavncdn", ignoreCase = true))
+            val isClipHighlight = YouTubeMusicProvider.isHighlightStreamUrl(streamUri) ||
+                (track.provider == MusicProvider.ITUNES && !streamUri.contains("saavncdn", ignoreCase = true) && !streamUri.contains("googlevideo", ignoreCase = true))
             _activeStreamIsHighlightClip.value = isClipHighlight
             val clipping = MediaItem.ClippingConfiguration.Builder()
                 .setStartPositionMs(0L)
@@ -670,6 +688,18 @@ class AudioPreviewEngine(
                 for (track in tracks.take(3)) {
                     if (!isActive) break
                     val rawUrl = track.previewUrl ?: continue
+                    if (YouTubeMusicProvider.isHighlightStreamUrl(rawUrl) || track.provider == MusicProvider.ITUNES) {
+                        runCatching {
+                            YouTubeMusicProvider.resolveCrossProviderPreview(
+                                title = track.title,
+                                artist = track.artist,
+                                language = track.language,
+                                preferFullStreamOnly = true
+                            )
+                        }
+                        continue
+                    }
+
                     if (YouTubeMusicProvider.isYtmPreviewUri(rawUrl)) {
                         val vid = YouTubeMusicProvider.extractVideoId(rawUrl) ?: continue
                         if (YouTubeMusicProvider.getCachedStreamUrl(vid) == null &&

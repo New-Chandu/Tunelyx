@@ -16,6 +16,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.chandyou.tunelyx.data.TrackSearchGroup
+import com.chandyou.tunelyx.ui.components.LocalTunelyxWindowSpec
 import com.chandyou.tunelyx.ui.components.appleOverscroll
 import com.chandyou.tunelyx.ui.theme.TunelyxIcons
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
@@ -219,30 +223,63 @@ fun DiscoverSearchPanel(
                 }
             }
             state.results.isNotEmpty() -> {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .appleOverscroll()
-                ) {
-                    items(state.results, key = { it.primaryTrack.id }) { group ->
-                        val track = group.bestPlayableTrack()
-                        val isGroupPlaying = playingTrackId != null &&
-                            group.tracksByProvider.values.any { it.id == playingTrackId } &&
-                            isPlaying
+                val windowSpec = LocalTunelyxWindowSpec.current
+                if (windowSpec.searchGridColumns > 1) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(windowSpec.searchGridColumns),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .appleOverscroll()
+                    ) {
+                        items(state.results, key = { it.primaryTrack.id }) { group ->
+                            val isGroupPlaying = playingTrackId != null &&
+                                group.tracksByProvider.values.any { it.id == playingTrackId } &&
+                                isPlaying
 
-                        SearchResultRow(
-                            group = group,
-                            isPlaying = isGroupPlaying,
-                            onPreview = { onPreviewGroup(group) },
-                            onOpenInDeck = { onPlayOnDeck(group) },
-                            onSeedRadio = { onSeedRadio(group) }
-                        )
-                        HorizontalDivider(
-                            color = colors.borderSubtle.copy(alpha = 0.45f),
-                            thickness = 0.6.dp,
-                            modifier = Modifier.padding(start = 62.dp)
-                        )
+                            Column {
+                                SearchResultRow(
+                                    group = group,
+                                    isPlaying = isGroupPlaying,
+                                    onPreview = { onPreviewGroup(group) },
+                                    onOpenInDeck = { onPlayOnDeck(group) },
+                                    onSeedRadio = { onSeedRadio(group) }
+                                )
+                                HorizontalDivider(
+                                    color = colors.borderSubtle.copy(alpha = 0.45f),
+                                    thickness = 0.6.dp,
+                                    modifier = Modifier.padding(start = 62.dp)
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .appleOverscroll()
+                    ) {
+                        items(state.results, key = { it.primaryTrack.id }) { group ->
+                            val isGroupPlaying = playingTrackId != null &&
+                                group.tracksByProvider.values.any { it.id == playingTrackId } &&
+                                isPlaying
+
+                            SearchResultRow(
+                                group = group,
+                                isPlaying = isGroupPlaying,
+                                onPreview = { onPreviewGroup(group) },
+                                onOpenInDeck = { onPlayOnDeck(group) },
+                                onSeedRadio = { onSeedRadio(group) }
+                            )
+                            HorizontalDivider(
+                                color = colors.borderSubtle.copy(alpha = 0.45f),
+                                thickness = 0.6.dp,
+                                modifier = Modifier.padding(start = 62.dp)
+                            )
+                        }
                     }
                 }
             }

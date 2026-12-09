@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -16,6 +17,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,9 +32,11 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -43,32 +48,40 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
@@ -77,12 +90,14 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.chandyou.tunelyx.model.MusicProvider
 import com.chandyou.tunelyx.model.Track
+import com.chandyou.tunelyx.ui.components.LocalTunelyxWindowSpec
 import com.chandyou.tunelyx.ui.components.appleOverscroll
 import com.chandyou.tunelyx.ui.screens.discover.GenreFilterChips
 import com.chandyou.tunelyx.ui.theme.TunelyxIcons
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
 import com.chandyou.tunelyx.viewmodel.DiscoverViewModel
 import com.chandyou.tunelyx.viewmodel.TunelyxHapticStyle
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -103,7 +118,8 @@ fun LibraryScreen(
     val colors = TunelyxTheme.colors
     val view = LocalView.current
     val coroutineScope = rememberCoroutineScope()
-    var selectedTab by remember { mutableStateOf(LibraryTab.LIKED) }
+    val windowSpec = LocalTunelyxWindowSpec.current
+    var selectedTab by rememberSaveable { mutableStateOf(LibraryTab.LIKED) }
     var selectedPlatformFilter by remember { mutableStateOf<MusicProvider?>(null) }
     var showPlatformMenu by remember { mutableStateOf(false) }
 
@@ -116,7 +132,8 @@ fun LibraryScreen(
     val canUndoRemoval by viewModel.canUndoLibraryRemoval.collectAsState()
     val isImmersiveDockEnabled by viewModel.isImmersiveDockEnabled.collectAsState()
 
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    val gridState = rememberLazyGridState()
 
     val activeTabTracks = remember(selectedTab, likedTracks, bookmarkedTracks, cooldownTracks, dislikedTracks, selectedPlatformFilter, searchQuery) {
         val baseList = when (selectedTab) {
@@ -145,8 +162,63 @@ fun LibraryScreen(
         }
     }
 
+    val isSearchPinnedExpanded = searchQuery.isNotEmpty() || selectedPlatformFilter != null || showPlatformMenu
+    var searchRowHeightPx by remember { mutableFloatStateOf(0f) }
+    val searchCollapseAnim = remember { Animatable(0f) }
+    var collapseSettleJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(isSearchPinnedExpanded, selectedTab, activeTabTracks.size) {
+        if (isSearchPinnedExpanded || activeTabTracks.size <= 3) {
+            collapseSettleJob?.cancel()
+            searchCollapseAnim.animateTo(
+                0f,
+                spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
+            )
+        }
+    }
+
+    val searchCollapseNestedScroll = remember(gridState, activeTabTracks.size) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val maxCollapse = searchRowHeightPx
+                if (isSearchPinnedExpanded || maxCollapse <= 1f || activeTabTracks.size <= 3) {
+                    return Offset.Zero
+                }
+                val dy = available.y
+                if (dy < 0f && gridState.canScrollForward) {
+                    collapseSettleJob?.cancel()
+                    val next = (searchCollapseAnim.value - dy).coerceIn(0f, maxCollapse)
+                    coroutineScope.launch { searchCollapseAnim.snapTo(next) }
+                } else if (dy > 0f && searchCollapseAnim.value > 0f) {
+                    collapseSettleJob?.cancel()
+                    val next = (searchCollapseAnim.value - dy).coerceIn(0f, maxCollapse)
+                    coroutineScope.launch { searchCollapseAnim.snapTo(next) }
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                val maxCollapse = searchRowHeightPx
+                if (!isSearchPinnedExpanded && maxCollapse > 1f) {
+                    val atTop = gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0
+                    val target = if (atTop || searchCollapseAnim.value < maxCollapse * 0.45f) 0f else maxCollapse
+                    collapseSettleJob?.cancel()
+                    collapseSettleJob = coroutineScope.launch {
+                        searchCollapseAnim.animateTo(
+                            targetValue = target,
+                            animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
+                        )
+                    }
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
         val listBottomPadding = when {
+            windowSpec.isLandscape -> 78.dp
+            windowSpec.useSideChrome -> 18.dp
             isImmersiveDockEnabled -> if (playingTrack != null || viewModel.currentTrack != null) 156.dp else 98.dp
             playingTrack != null -> 164.dp
             else -> 98.dp
@@ -154,164 +226,212 @@ fun LibraryScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp)
-                .padding(top = 10.dp)
+                .nestedScroll(searchCollapseNestedScroll)
+                .padding(
+                    start = 16.dp,
+                    end = if (windowSpec.useSideChrome) windowSpec.rightRailWidth + 8.dp else 16.dp,
+                    top = if (windowSpec.isCompactHeight) 4.dp else 10.dp
+                )
         ) {
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .clipToBounds()
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints)
+                        val fullH = placeable.height
+                        if (fullH > 0) {
+                            searchRowHeightPx = fullH.toFloat()
+                        }
+                        val collapsed = searchCollapseAnim.value.coerceIn(0f, fullH.toFloat())
+                        val visibleH = (fullH - collapsed).roundToInt().coerceIn(0, fullH)
+                        layout(placeable.width, visibleH) {
+                            placeable.placeRelative(0, -collapsed.roundToInt())
+                        }
+                    }
             ) {
                 Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colors.bgSurfaceElevated)
-                        .border(1.dp, colors.borderSubtle, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = TunelyxIcons.Search,
-                        contentDescription = "Search",
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = "Search",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.textTertiary
-                            )
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            val maxH = searchRowHeightPx.coerceAtLeast(1f)
+                            val openFrac = (1f - (searchCollapseAnim.value / maxH)).coerceIn(0f, 1f)
+                            alpha = openFrac
                         }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                color = colors.textPrimary,
-                                fontWeight = FontWeight.Medium
-                            ),
-                            cursorBrush = SolidColor(colors.accentGreen),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    if (searchQuery.isNotEmpty()) {
-                        Icon(
-                            imageVector = TunelyxIcons.Close,
-                            contentDescription = "Clear",
-                            tint = colors.textSecondary,
-                            modifier = Modifier
-                                .size(16.dp)
-                                .clickable { searchQuery = "" }
-                        )
-                    }
-                }
-
-                Box {
+                        .padding(bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (selectedPlatformFilter != null) colors.accentGreen else colors.bgSurfaceElevated)
-                            .border(1.dp, if (selectedPlatformFilter != null) colors.accentGreen else colors.borderSubtle, RoundedCornerShape(12.dp))
-                            .clickable { showPlatformMenu = !showPlatformMenu }
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            .weight(1f)
+                            .clip(CircleShape)
+                            .background(colors.bgSurfaceElevated)
+                            .border(0.8.dp, colors.borderSubtle.copy(alpha = if (colors.isDark) 0.14f else 0.16f), CircleShape)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = TunelyxIcons.FilterList,
-                            contentDescription = "Filter Platform",
-                            tint = if (selectedPlatformFilter != null) colors.onAccent else colors.textSecondary,
-                            modifier = Modifier.size(14.dp)
+                            imageVector = TunelyxIcons.Search,
+                            contentDescription = "Search",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(17.dp)
                         )
-                        Text(
-                            text = selectedPlatformFilter?.displayName ?: "All Platforms",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (selectedPlatformFilter != null) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selectedPlatformFilter != null) colors.onAccent else colors.textPrimary
-                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = "Search",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textTertiary
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = colors.textPrimary,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                cursorBrush = SolidColor(colors.accentGreen),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
+                            Icon(
+                                imageVector = TunelyxIcons.Close,
+                                contentDescription = "Clear",
+                                tint = colors.textSecondary,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable { searchQuery = "" }
+                            )
+                        }
                     }
 
-                    if (showPlatformMenu) {
-                        Popup(
-                            alignment = Alignment.TopEnd,
-                            offset = with(LocalDensity.current) { IntOffset(0, 42.dp.roundToPx()) },
-                            onDismissRequest = { showPlatformMenu = false },
-                            properties = PopupProperties(focusable = true)
+                    Box {
+                        val isPlatformActive = selectedPlatformFilter != null
+                        val platformInteraction = remember { MutableInteractionSource() }
+                        val platformPressed by platformInteraction.collectIsPressedAsState()
+                        val platformScale by animateFloatAsState(
+                            targetValue = if (platformPressed) 0.94f else 1f,
+                            animationSpec = spring(dampingRatio = 0.65f, stiffness = 600f),
+                            label = "platformPillPress"
+                        )
+                        Row(
+                            modifier = Modifier
+                                .scale(platformScale)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isPlatformActive) colors.accentGreen else colors.bgSurfaceElevated
+                                )
+                                .border(
+                                    width = if (isPlatformActive) 1.dp else 0.8.dp,
+                                    color = if (isPlatformActive) colors.accentGreen else colors.borderSubtle.copy(alpha = if (colors.isDark) 0.18f else 0.22f),
+                                    shape = CircleShape
+                                )
+                                .clickable(
+                                    interactionSource = platformInteraction,
+                                    indication = null
+                                ) {
+                                    viewModel.performHaptic(view, TunelyxHapticStyle.TICK)
+                                    showPlatformMenu = !showPlatformMenu
+                                }
+                                .padding(horizontal = 13.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            var isPopupVisible by remember { mutableStateOf(false) }
-                            LaunchedEffect(Unit) { isPopupVisible = true }
-
-                            val popupScale by animateFloatAsState(
-                                targetValue = if (isPopupVisible) 1.0f else 0.85f,
-                                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
-                                label = "popupScale"
+                            Icon(
+                                imageVector = TunelyxIcons.FilterList,
+                                contentDescription = "Filter Platform",
+                                tint = if (isPlatformActive) colors.onAccent else colors.textSecondary,
+                                modifier = Modifier.size(14.dp)
                             )
-                            val popupAlpha by animateFloatAsState(
-                                targetValue = if (isPopupVisible) 1.0f else 0.0f,
-                                animationSpec = tween(140),
-                                label = "popupAlpha"
+                            Text(
+                                text = selectedPlatformFilter?.displayName ?: "All Platforms",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isPlatformActive) FontWeight.Bold else FontWeight.SemiBold,
+                                color = if (isPlatformActive) colors.onAccent else colors.textPrimary
                             )
+                        }
 
-                            Column(
-                                modifier = Modifier
-                                    .width(176.dp)
-                                    .graphicsLayer {
-                                        scaleX = popupScale
-                                        scaleY = popupScale
-                                        alpha = popupAlpha
-                                        transformOrigin = TransformOrigin(1f, 0f)
-                                    }
-                                    .shadow(
-                                        elevation = if (colors.isDark) 14.dp else 8.dp,
-                                        shape = RoundedCornerShape(14.dp),
-                                        spotColor = Color(0x30000000)
-                                    )
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(colors.bgSurfaceElevated)
-                                    .border(
-                                        width = 0.8.dp,
-                                        color = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.14f else 0.18f),
-                                        shape = RoundedCornerShape(14.dp)
-                                    )
+                        if (showPlatformMenu) {
+                            Popup(
+                                alignment = Alignment.TopEnd,
+                                offset = with(LocalDensity.current) { IntOffset(0, 44.dp.roundToPx()) },
+                                onDismissRequest = { showPlatformMenu = false },
+                                properties = PopupProperties(focusable = true)
                             ) {
-                                val options: List<MusicProvider?> = listOf(null) + MusicProvider.selectableSources
-                                val dividerCol = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.08f else 0.10f)
-                                options.forEachIndexed { idx, provider ->
-                                    val isSelected = selectedPlatformFilter == provider
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                selectedPlatformFilter = provider
-                                                showPlatformMenu = false
-                                            }
-                                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = provider?.displayName ?: "All Platforms",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                            color = if (isSelected) colors.accentGreen else colors.textPrimary
-                                        )
-                                        if (isSelected) {
-                                            Icon(
-                                                imageVector = TunelyxIcons.Check,
-                                                contentDescription = "Selected",
-                                                tint = colors.accentGreen,
-                                                modifier = Modifier.size(15.dp)
-                                            )
+                                var isPopupVisible by remember { mutableStateOf(false) }
+                                LaunchedEffect(Unit) { isPopupVisible = true }
+
+                                val popupScale by animateFloatAsState(
+                                    targetValue = if (isPopupVisible) 1.0f else 0.85f,
+                                    animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+                                    label = "popupScale"
+                                )
+                                val popupAlpha by animateFloatAsState(
+                                    targetValue = if (isPopupVisible) 1.0f else 0.0f,
+                                    animationSpec = tween(140),
+                                    label = "popupAlpha"
+                                )
+
+                                Column(
+                                    modifier = Modifier
+                                        .width(176.dp)
+                                        .graphicsLayer {
+                                            scaleX = popupScale
+                                            scaleY = popupScale
+                                            alpha = popupAlpha
+                                            transformOrigin = TransformOrigin(1f, 0f)
                                         }
-                                    }
-                                    if (idx < options.lastIndex) {
-                                        HorizontalDivider(color = dividerCol, thickness = 0.6.dp)
+                                        .shadow(
+                                            elevation = if (colors.isDark) 14.dp else 8.dp,
+                                            shape = RoundedCornerShape(16.dp),
+                                            spotColor = Color(0x30000000)
+                                        )
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(colors.bgSurfaceElevated)
+                                        .border(
+                                            width = 0.8.dp,
+                                            color = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.14f else 0.18f),
+                                            shape = RoundedCornerShape(16.dp)
+                                        )
+                                ) {
+                                    val options: List<MusicProvider?> = listOf(null) + MusicProvider.selectableSources
+                                    val dividerCol = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.08f else 0.10f)
+                                    options.forEachIndexed { idx, provider ->
+                                        val isSelected = selectedPlatformFilter == provider
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    selectedPlatformFilter = provider
+                                                    showPlatformMenu = false
+                                                }
+                                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = provider?.displayName ?: "All Platforms",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = if (isSelected) colors.accentGreen else colors.textPrimary
+                                            )
+                                            if (isSelected) {
+                                                Icon(
+                                                    imageVector = TunelyxIcons.Check,
+                                                    contentDescription = "Selected",
+                                                    tint = colors.accentGreen,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                        }
+                                        if (idx < options.lastIndex) {
+                                            HorizontalDivider(color = dividerCol, thickness = 0.6.dp)
+                                        }
                                     }
                                 }
                             }
@@ -361,33 +481,55 @@ fun LibraryScreen(
                     )
                 }
             } else {
-                val listState = rememberLazyListState()
+                val dividerColor = remember(colors.isDark, colors.borderSubtle) {
+                    colors.borderSubtle.copy(alpha = if (colors.isDark) 0.10f else 0.14f)
+                }
+                val isMultiCol = windowSpec.libraryGridColumns > 1
 
-                LazyColumn(
-                    state = listState,
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Fixed(windowSpec.libraryGridColumns),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isMultiCol) 10.dp else 0.dp),
                     contentPadding = PaddingValues(bottom = listBottomPadding),
                     modifier = Modifier
                         .fillMaxSize()
                         .appleOverscroll()
                 ) {
-                    itemsIndexed(activeTabTracks, key = { _, it -> "${selectedTab.name}_${it.id}" }) { index, track ->
+                    itemsIndexed(
+                        items = activeTabTracks,
+                        key = { _, it -> "${selectedTab.name}_${it.id}" },
+                        contentType = { _, _ -> "library_track_row" }
+                    ) { index, track ->
                         val isCurrentPlaying = playingTrack?.id == track.id && isPlaying
-                        val rowOffsetX = remember(track.id, selectedTab) { Animatable(0f) }
-                        var rowWidthPx by remember { mutableIntStateOf(0) }
-                        val deleteThresholdPx = if (rowWidthPx > 0) -rowWidthPx * 0.34f else Float.NEGATIVE_INFINITY
-                        val isPastDeleteThreshold = rowWidthPx > 0 && rowOffsetX.value <= deleteThresholdPx
+                        var dragOffsetX by remember(track.id, selectedTab) { mutableFloatStateOf(0f) }
+                        var settleJob by remember(track.id, selectedTab) { mutableStateOf<Job?>(null) }
+                        var activeWidthPx by remember(track.id, selectedTab) { mutableFloatStateOf(300f) }
+                        val showDeleteBg by remember(track.id, selectedTab) {
+                            derivedStateOf { dragOffsetX < -2f }
+                        }
+                        val isPastDeleteThreshold by remember(track.id, selectedTab) {
+                            derivedStateOf { dragOffsetX <= -activeWidthPx * 0.34f }
+                        }
 
                         Column {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .onSizeChanged { rowWidthPx = it.width }
+                                    .let { mod ->
+                                        if (isMultiCol) {
+                                            mod
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(colors.cardBg.copy(alpha = if (colors.isDark) 0.55f else 0.72f))
+                                                .border(0.7.dp, dividerColor, RoundedCornerShape(14.dp))
+                                        } else mod
+                                    }
                             ) {
-                                if (rowOffsetX.value < -2f) {
+                                if (showDeleteBg) {
                                     Box(
                                         modifier = Modifier
                                             .matchParentSize()
-                                            .clip(RoundedCornerShape(8.dp))
+                                            .clip(RoundedCornerShape(if (isMultiCol) 14.dp else 8.dp))
                                             .background(
                                                 colors.accentRed.copy(
                                                     alpha = if (isPastDeleteThreshold) 0.90f else 0.45f
@@ -407,61 +549,69 @@ fun LibraryScreen(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .offset { IntOffset(rowOffsetX.value.roundToInt(), 0) }
+                                        .graphicsLayer {
+                                            translationX = dragOffsetX
+                                        }
                                         .pointerInput(track.id, selectedTab) {
                                             val velocityTracker = VelocityTracker()
-                                            var targetOffset = 0f
                                             var crossedThresholdHaptic = false
                                             detectHorizontalDragGestures(
                                                 onDragStart = {
+                                                    settleJob?.cancel()
                                                     velocityTracker.resetTracking()
-                                                    targetOffset = rowOffsetX.value
+                                                    activeWidthPx = size.width.toFloat().coerceAtLeast(300f)
                                                     crossedThresholdHaptic = false
                                                 },
                                                 onDragCancel = {
                                                     crossedThresholdHaptic = false
-                                                    coroutineScope.launch {
-                                                        rowOffsetX.animateTo(
-                                                            0f,
-                                                            spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
-                                                        )
+                                                    settleJob?.cancel()
+                                                    settleJob = coroutineScope.launch {
+                                                        animate(
+                                                            initialValue = dragOffsetX,
+                                                            targetValue = 0f,
+                                                            animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
+                                                        ) { value, _ -> dragOffsetX = value }
                                                     }
                                                 },
                                                 onHorizontalDrag = { change, dragAmount ->
                                                     change.consume()
                                                     velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                                    val maxLeftDrag = if (rowWidthPx > 0) -rowWidthPx.toFloat() else -1200f
-                                                    targetOffset = (targetOffset + dragAmount).coerceIn(maxLeftDrag, 0f)
-                                                    if (rowWidthPx > 0) {
-                                                        val past = targetOffset <= -rowWidthPx * 0.34f
-                                                        if (past && !crossedThresholdHaptic) {
-                                                            crossedThresholdHaptic = true
-                                                            viewModel.performHaptic(view, TunelyxHapticStyle.TICK)
-                                                        } else if (!past) {
-                                                            crossedThresholdHaptic = false
-                                                        }
-                                                    }
-                                                    coroutineScope.launch {
-                                                        rowOffsetX.snapTo(targetOffset)
+                                                    val width = size.width.toFloat().coerceAtLeast(300f)
+                                                    activeWidthPx = width
+                                                    val next = (dragOffsetX + dragAmount).coerceIn(-width, 0f)
+                                                    dragOffsetX = next
+                                                    val past = next <= -width * 0.34f
+                                                    if (past && !crossedThresholdHaptic) {
+                                                        crossedThresholdHaptic = true
+                                                        viewModel.performHaptic(view, TunelyxHapticStyle.TICK)
+                                                    } else if (!past) {
+                                                        crossedThresholdHaptic = false
                                                     }
                                                 },
                                                 onDragEnd = {
                                                     val velocityX = velocityTracker.calculateVelocity().x
-                                                    val width = rowWidthPx.toFloat().coerceAtLeast(300f)
-                                                    val shouldDelete = targetOffset <= -width * 0.34f ||
-                                                        (velocityX <= -650f && targetOffset <= -width * 0.12f)
-                                                    coroutineScope.launch {
+                                                    val width = size.width.toFloat().coerceAtLeast(300f)
+                                                    activeWidthPx = width
+                                                    val shouldDelete = dragOffsetX <= -width * 0.34f ||
+                                                        (velocityX <= -650f && dragOffsetX <= -width * 0.12f)
+                                                    settleJob?.cancel()
+                                                    settleJob = coroutineScope.launch {
                                                         if (shouldDelete) {
                                                             if (!crossedThresholdHaptic) {
                                                                 viewModel.performHaptic(view, TunelyxHapticStyle.TICK)
                                                             }
-                                                            rowOffsetX.animateTo(-width, tween(160))
+                                                            animate(
+                                                                initialValue = dragOffsetX,
+                                                                targetValue = -width,
+                                                                animationSpec = tween(160)
+                                                            ) { value, _ -> dragOffsetX = value }
                                                             viewModel.removeTrackFromLibrary(track)
                                                         } else {
-                                                            rowOffsetX.animateTo(
-                                                                0f,
-                                                                spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
-                                                            )
+                                                            animate(
+                                                                initialValue = dragOffsetX,
+                                                                targetValue = 0f,
+                                                                animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
+                                                            ) { value, _ -> dragOffsetX = value }
                                                         }
                                                     }
                                                 }
@@ -483,9 +633,9 @@ fun LibraryScreen(
                                 }
                             }
 
-                            if (index < activeTabTracks.lastIndex) {
+                            if (!isMultiCol && index < activeTabTracks.lastIndex) {
                                 HorizontalDivider(
-                                    color = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.10f else 0.14f),
+                                    color = dividerColor,
                                     thickness = 0.6.dp,
                                     modifier = Modifier.padding(start = 74.dp, end = 8.dp)
                                 )
@@ -502,8 +652,11 @@ fun LibraryScreen(
             exit = fadeOut(tween(140)) + slideOutVertically(targetOffsetY = { it }),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(horizontal = 20.dp)
-                .padding(bottom = listBottomPadding)
+                .padding(
+                    start = 20.dp,
+                    end = if (windowSpec.useSideChrome) windowSpec.rightRailWidth + 20.dp else 20.dp,
+                    bottom = listBottomPadding
+                )
         ) {
             val dismissOffsetX = remember { Animatable(0f) }
             val undoScope = rememberCoroutineScope()
@@ -511,6 +664,7 @@ fun LibraryScreen(
             Row(
                 modifier = Modifier
                     .offset { IntOffset(dismissOffsetX.value.roundToInt(), 0) }
+                    .widthIn(max = 460.dp)
                     .fillMaxWidth()
                     .shadow(8.dp, RoundedCornerShape(14.dp))
                     .clip(RoundedCornerShape(14.dp))
@@ -573,17 +727,33 @@ fun TrackRowItem(
     onPlayToggle: () -> Unit
 ) {
     val colors = TunelyxTheme.colors
+    val rowInteraction = remember { MutableInteractionSource() }
+    val rowPressed by rowInteraction.collectIsPressedAsState()
+    val rowPressScale by animateFloatAsState(
+        targetValue = if (rowPressed) 0.98f else 1f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 560f),
+        label = "trackRowPressScale"
+    )
 
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .scale(rowPressScale)
             .clip(RoundedCornerShape(12.dp))
             .background(if (isPlaying) colors.accentGreen.copy(alpha = if (colors.isDark) 0.12f else 0.08f) else Color.Transparent)
-            .clickable { onPlayToggle() }
+            .clickable(
+                interactionSource = rowInteraction,
+                indication = null,
+                onClick = onPlayToggle
+            )
             .padding(horizontal = 6.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         val thumbContext = LocalContext.current
+        val coverGradientBrush = remember(track.coverGradient) { Brush.linearGradient(track.coverGradient) }
+        val artistsDisplay = remember(track.id, track.artists, track.artist, track.title) {
+            track.displayArtists().joinToString(", ")
+        }
         val thumbRequest = remember(track.id, track.artworkUrl, thumbContext) {
             track.artworkUrl?.let { url ->
                 ImageRequest.Builder(thumbContext)
@@ -597,7 +767,7 @@ fun TrackRowItem(
             modifier = Modifier
                 .size(54.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(Brush.linearGradient(track.coverGradient)),
+                .background(coverGradientBrush),
             contentAlignment = Alignment.Center
         ) {
             if (thumbRequest != null) {
@@ -646,7 +816,7 @@ fun TrackRowItem(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = track.displayArtists().joinToString(", "),
+                    text = artistsDisplay,
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.textSecondary,
                     maxLines = 1,

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -59,6 +60,7 @@ import coil.compose.AsyncImage
 import com.chandyou.tunelyx.data.ExternalPlayerHelper
 import com.chandyou.tunelyx.data.InstalledMusicApp
 import com.chandyou.tunelyx.model.Track
+import com.chandyou.tunelyx.ui.components.LocalTunelyxWindowSpec
 import com.chandyou.tunelyx.ui.theme.ArtworkAmbientHelper
 import com.chandyou.tunelyx.ui.theme.TunelyxIcons
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
@@ -75,6 +77,7 @@ fun TrackDetailsCardOverlay(
     animatedVisibilityScope: AnimatedVisibilityScope? = null
 ) {
     val colors = TunelyxTheme.colors
+    val windowSpec = LocalTunelyxWindowSpec.current
     val separatedArtists = remember(track.id, track.artist, track.artists) { track.displayArtists() }
     val cachedAmbient = remember(track.artworkUrl) { ArtworkAmbientHelper.getCachedColor(track.artworkUrl) } ?: track.coverGradient.first()
     val isAutoAdvanceEnabled by viewModel.isAutoAdvanceEnabled.collectAsState()
@@ -104,40 +107,29 @@ fun TrackDetailsCardOverlay(
             )
             .border(1.dp, cachedAmbient.copy(alpha = if (colors.isDark) 0.28f else 0.18f), RoundedCornerShape(26.dp))
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 18.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(if (colors.isDark) Color(0x1EFFFFFF) else colors.bgSurface)
-                        .border(0.6.dp, colors.borderSubtle, CircleShape)
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = TunelyxIcons.Close,
-                        contentDescription = "Close Details",
-                        tint = colors.textPrimary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
+        val closeButton: @Composable () -> Unit = {
             Box(
                 modifier = Modifier
-                    .size(172.dp)
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(if (colors.isDark) Color(0x1EFFFFFF) else colors.bgSurface)
+                    .border(0.6.dp, colors.borderSubtle, CircleShape)
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = TunelyxIcons.Close,
+                    contentDescription = "Close Details",
+                    tint = colors.textPrimary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
+        val artworkBox: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { artSize ->
+            Box(
+                modifier = Modifier
+                    .size(artSize)
                     .sharedKeyElement("art_${track.id}", true, sharedTransitionScope, animatedVisibilityScope)
                     .clip(RoundedCornerShape(20.dp))
                     .background(Brush.linearGradient(track.coverGradient))
@@ -152,14 +144,14 @@ fun TrackDetailsCardOverlay(
                     )
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
+        val detailsBody: @Composable (Alignment.Horizontal) -> Unit = { align ->
             Text(
                 text = track.title,
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.textPrimary,
-                textAlign = TextAlign.Center,
+                textAlign = if (align == Alignment.CenterHorizontally) TextAlign.Center else TextAlign.Start,
                 maxLines = if (isTitleExpanded) Int.MAX_VALUE else 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
@@ -174,7 +166,7 @@ fun TrackDetailsCardOverlay(
                 text = separatedArtists.joinToString(" • "),
                 style = MaterialTheme.typography.bodyLarge,
                 color = colors.textSecondary,
-                textAlign = TextAlign.Center,
+                textAlign = if (align == Alignment.CenterHorizontally) TextAlign.Center else TextAlign.Start,
                 maxLines = if (isArtistExpanded) Int.MAX_VALUE else 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
@@ -184,7 +176,7 @@ fun TrackDetailsCardOverlay(
                     .padding(horizontal = 4.dp, vertical = 2.dp)
             )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -222,7 +214,7 @@ fun TrackDetailsCardOverlay(
             }
 
             if (!track.album.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = "Album: ${track.album}",
                     style = MaterialTheme.typography.bodyMedium,
@@ -236,11 +228,17 @@ fun TrackDetailsCardOverlay(
                 )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
+
+            val chipArrangement = if (align == Alignment.CenterHorizontally) {
+                Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+            } else {
+                Arrangement.spacedBy(8.dp, Alignment.Start)
+            }
 
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                horizontalArrangement = chipArrangement,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedButton(
@@ -293,11 +291,11 @@ fun TrackDetailsCardOverlay(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                horizontalArrangement = chipArrangement,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 separatedArtists.forEach { individualArtist ->
@@ -341,6 +339,63 @@ fun TrackDetailsCardOverlay(
             }
 
             Spacer(modifier = Modifier.height(12.dp))
+        }
+
+        if (windowSpec.useSideChrome && windowSpec.isCompactHeight) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Box(
+                    modifier = Modifier.fillMaxHeight(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    artworkBox(148.dp)
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        closeButton()
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.Start
+                    ) {
+                        detailsBody(Alignment.Start)
+                    }
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    closeButton()
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                artworkBox(172.dp)
+                Spacer(modifier = Modifier.height(16.dp))
+                detailsBody(Alignment.CenterHorizontally)
+            }
         }
     }
 }

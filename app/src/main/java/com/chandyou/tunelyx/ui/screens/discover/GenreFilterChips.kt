@@ -1,6 +1,7 @@
 package com.chandyou.tunelyx.ui.screens.discover
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -22,18 +23,25 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -51,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
@@ -69,10 +78,12 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chandyou.tunelyx.model.Genre
+import com.chandyou.tunelyx.ui.animations.rememberReducedMotionEnabled
 import com.chandyou.tunelyx.ui.theme.TunelyxIcons
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
 import kotlinx.coroutines.launch
@@ -251,17 +262,15 @@ fun GenreFilterChips(
     val pillColor = if (colors.isDark) Color(0xFFF0F1EB) else Color(0xFF0F172A)
     val activeInk = if (colors.isDark) Color(0xFF111312) else Color(0xFFF8FAFC)
     val mutedInk = if (colors.isDark) Color(0xFF8F9591) else colors.textSecondary
-    val dotColor = if (colors.isDark) Color(0xFF535855) else colors.textTertiary
 
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val reducedMotion = rememberReducedMotionEnabled()
 
     val chipBounds = remember { mutableStateMapOf<Int, ChipBounds>() }
-    val dotCenters = remember { mutableStateMapOf<Int, Float>() }
 
     LaunchedEffect(genres) {
         chipBounds.keys.filter { it >= genres.size }.forEach { chipBounds.remove(it) }
-        dotCenters.keys.filter { it >= genres.size - 1 }.forEach { dotCenters.remove(it) }
     }
 
     val pillLeft = remember { Animatable(0f) }
@@ -352,16 +361,11 @@ fun GenreFilterChips(
                 genres = genres,
                 selectedIndex = selectedIndex,
                 textColor = mutedInk,
-                dotColor = dotColor,
-                showDots = true,
                 showEqualizerMotif = showEqualizerMotif,
                 showEqualizerGraphics = false,
                 isPlaying = isPlaying,
-                pillLeft = pillLeft,
-                pillRight = pillRight,
-                dotCenters = dotCenters,
+                reducedMotion = reducedMotion,
                 onChipBounds = { idx, bounds -> chipBounds[idx] = bounds },
-                onDotCenter = { idx, cx -> dotCenters[idx] = cx },
                 onChipClick = { idx -> scope.launch { onSelect(idx) } }
             )
 
@@ -369,14 +373,10 @@ fun GenreFilterChips(
                 genres = genres,
                 selectedIndex = selectedIndex,
                 textColor = activeInk,
-                dotColor = Color.Transparent,
-                showDots = false,
                 showEqualizerMotif = showEqualizerMotif,
                 showEqualizerGraphics = true,
                 isPlaying = isPlaying,
-                pillLeft = pillLeft,
-                pillRight = pillRight,
-                dotCenters = dotCenters,
+                reducedMotion = reducedMotion,
                 modifier = Modifier.drawWithContent {
                     if (!hasInitialized) return@drawWithContent
                     val left = min(pillLeft.value, pillRight.value - 16.dp.toPx())
@@ -408,17 +408,12 @@ private fun ChipRowLayer(
     genres: List<String>,
     selectedIndex: Int,
     textColor: Color,
-    dotColor: Color,
-    showDots: Boolean,
     showEqualizerMotif: Boolean,
     showEqualizerGraphics: Boolean,
     isPlaying: Boolean,
-    pillLeft: Animatable<Float, AnimationVector1D>,
-    pillRight: Animatable<Float, AnimationVector1D>,
-    dotCenters: Map<Int, Float>,
+    reducedMotion: Boolean,
     modifier: Modifier = Modifier,
     onChipBounds: ((Int, ChipBounds) -> Unit)? = null,
-    onDotCenter: ((Int, Float) -> Unit)? = null,
     onChipClick: ((Int) -> Unit)? = null
 ) {
     Row(
@@ -427,9 +422,17 @@ private fun ChipRowLayer(
     ) {
         genres.forEachIndexed { index, label ->
             val isSelected = index == selectedIndex
+            val interaction = remember { MutableInteractionSource() }
+            val isPressed by interaction.collectIsPressedAsState()
+            val pressScale by animateFloatAsState(
+                targetValue = if (isPressed && !reducedMotion) 0.92f else 1f,
+                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessHigh),
+                label = "chipPress_$index"
+            )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
+                    .scale(pressScale)
                     .height(36.dp)
                     .onPlaced { coords ->
                         val left = coords.positionInParent().x
@@ -438,7 +441,7 @@ private fun ChipRowLayer(
                     .then(
                         if (onChipClick != null) {
                             Modifier.clickable(
-                                interactionSource = remember { MutableInteractionSource() },
+                                interactionSource = interaction,
                                 indication = null
                             ) { onChipClick(index) }
                         } else Modifier
@@ -473,33 +476,7 @@ private fun ChipRowLayer(
             }
 
             if (index < genres.lastIndex) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .width(12.dp)
-                        .height(36.dp)
-                        .onPlaced { coords ->
-                            onDotCenter?.invoke(index, coords.positionInParent().x + coords.size.width / 2f)
-                        }
-                ) {
-                    if (showDots) {
-                        Box(
-                            modifier = Modifier
-                                .size(3.dp)
-                                .graphicsLayer {
-                                    val cx = dotCenters[index] ?: return@graphicsLayer
-                                    val inside = cx >= pillLeft.value - 4f && cx <= pillRight.value + 4f
-                                    val dist = min(abs(cx - pillLeft.value), abs(cx - pillRight.value))
-                                    val wake = (1f - (dist / 20.dp.toPx())).coerceIn(0f, 1f)
-                                    val s = if (inside) 0.2f else 1f + wake * 0.45f
-                                    scaleX = s
-                                    scaleY = s
-                                    alpha = if (inside) 0.05f else 0.7f + wake * 0.3f
-                                }
-                                .background(dotColor, CircleShape)
-                        )
-                    }
-                }
+                Spacer(modifier = Modifier.width(6.dp))
             }
         }
     }
@@ -535,6 +512,190 @@ private fun MiniEqualizerBars(color: Color, isPlaying: Boolean) {
                 size = Size(barW, bh),
                 cornerRadius = CornerRadius(barW / 2f)
             )
+        }
+    }
+}
+
+/**
+ * Vertical left-rail genre selector used in landscape, tablet, and wide windows on Discover.
+ * Combines direct Search trigger, active artist Radio badge (when active), and scrollable genres.
+ */
+@Composable
+fun DiscoverGenreSelectorColumn(
+    genres: List<Genre>,
+    selectedGenre: Genre?,
+    activeArtistSeed: String?,
+    isSearchOpen: Boolean,
+    isPlaying: Boolean = true,
+    isHapticEnabled: Boolean = true,
+    onGenreSelected: (Genre?) -> Unit,
+    onOpenSearch: () -> Unit,
+    onClearRadioSeed: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = TunelyxTheme.colors
+    val haptic = LocalHapticFeedback.current
+    val pillColor = if (colors.isDark) Color(0xFFF0F1EB) else Color(0xFF0F172A)
+    val activeInk = if (colors.isDark) Color(0xFF111312) else Color(0xFFF8FAFC)
+    val mutedInk = if (colors.isDark) Color(0xFF9EA4A0) else colors.textSecondary
+
+    val chipOptions: List<Pair<Genre?, String>> = remember(genres) {
+        listOf(null to "All") + genres.map { it to it.displayName }
+    }
+    val selectedIndex = remember(chipOptions, selectedGenre) {
+        val idx = chipOptions.indexOfFirst { it.first == selectedGenre }
+        if (idx >= 0) idx else 0
+    }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(selectedIndex) {
+        if (selectedIndex in chipOptions.indices) {
+            listState.animateScrollToItem(selectedIndex)
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxHeight()
+            .padding(start = 12.dp, top = 6.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(36.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(if (isSearchOpen) colors.accentGreen else colors.cardBg)
+                .border(
+                    width = 1.dp,
+                    color = if (isSearchOpen) colors.accentGreen else colors.borderSubtle,
+                    shape = RoundedCornerShape(18.dp)
+                )
+                .clickable {
+                    if (isHapticEnabled) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    onOpenSearch()
+                }
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Icon(
+                imageVector = TunelyxIcons.Search,
+                contentDescription = "Search",
+                tint = if (isSearchOpen) colors.onAccent else colors.textPrimary,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = "Search",
+                style = MaterialTheme.typography.labelLarge,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isSearchOpen) colors.onAccent else colors.textPrimary,
+                maxLines = 1
+            )
+        }
+
+        if (activeArtistSeed != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.accentGreenGlow)
+                    .border(0.8.dp, colors.accentGreen.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                    .clickable(onClick = onClearRadioSeed)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = TunelyxIcons.Radio,
+                    contentDescription = "Radio Seed",
+                    tint = colors.accentGreen,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = activeArtistSeed,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.accentGreen,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = TunelyxIcons.Close,
+                    contentDescription = "Clear Radio Seed",
+                    tint = colors.accentGreen,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+        }
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            contentPadding = PaddingValues(bottom = 8.dp)
+        ) {
+            itemsIndexed(chipOptions, key = { idx, item -> item.first?.name ?: "ALL_$idx" }) { index, (genre, label) ->
+                val isSelected = index == selectedIndex && !isSearchOpen
+                val reducedMotion = rememberReducedMotionEnabled()
+                val itemInteraction = remember { MutableInteractionSource() }
+                val isItemPressed by itemInteraction.collectIsPressedAsState()
+                val itemScale by animateFloatAsState(
+                    targetValue = if (isItemPressed && !reducedMotion) 0.94f else 1f,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessHigh),
+                    label = "leftGenreScale"
+                )
+                val bgColor by animateColorAsState(
+                    targetValue = if (isSelected) pillColor else Color.Transparent,
+                    animationSpec = tween(180),
+                    label = "leftGenreBg"
+                )
+                val inkColor by animateColorAsState(
+                    targetValue = if (isSelected) activeInk else mutedInk,
+                    animationSpec = tween(180),
+                    label = "leftGenreInk"
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .scale(itemScale)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(17.dp))
+                        .background(bgColor)
+                        .clickable(
+                            interactionSource = itemInteraction,
+                            indication = null
+                        ) {
+                            if (isHapticEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            onGenreSelected(genre)
+                        }
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (isSelected) {
+                        MiniEqualizerBars(color = inkColor, isPlaying = isPlaying)
+                    }
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontSize = 13.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = inkColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
     }
 }

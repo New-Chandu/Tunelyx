@@ -58,6 +58,27 @@ class BackupAndUpdateTest {
     }
 
     @Test
+    fun updateChecker_parsesReleasePatchNotesAndUrl() {
+        val releaseJson = """
+            {
+              "tag_name": "v1.1.1",
+              "name": "Tunelyx v1.1.1",
+              "html_url": "https://github.com/new-chandu/tunelyx/releases/tag/v1.1.1",
+              "body": "## What's New\r\n- **Blur:** Lower GPU cost\r\n- **Updater:** Show patch notes & open Releases"
+            }
+        """.trimIndent()
+
+        val result = UpdateChecker.parseGitHubReleaseResponse(releaseJson, "1.1.0") as UpdateCheckResult.UpdateAvailable
+        assertEquals("1.1.1", result.latestVersion)
+        assertEquals("Tunelyx v1.1.1", result.releaseName)
+        assertEquals("https://github.com/new-chandu/tunelyx/releases/tag/v1.1.1", result.releaseUrl)
+        assertEquals(
+            "What's New\n- Blur: Lower GPU cost\n- Updater: Show patch notes & open Releases",
+            result.releaseNotes
+        )
+    }
+
+    @Test
     fun backupManager_exportBackupJson_streamsCompleteV2SchemaAndEscapesStrings() {
         val track = Track(
             id = "jio_1",

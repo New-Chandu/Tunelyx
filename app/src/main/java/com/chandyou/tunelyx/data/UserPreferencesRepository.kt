@@ -12,6 +12,7 @@ import com.chandyou.tunelyx.model.StreamBufferPreset
 import com.chandyou.tunelyx.model.SwipeDirection
 import com.chandyou.tunelyx.model.Track
 import com.chandyou.tunelyx.model.TrackStyle
+import com.chandyou.tunelyx.ui.components.BlurStrength
 import com.chandyou.tunelyx.ui.theme.AccentColorPreset
 import org.json.JSONArray
 import org.json.JSONObject
@@ -61,6 +62,16 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
         private const val KEY_AUTO_UPDATE_CHECK = "key_auto_update_check"
         private const val KEY_PREFERRED_EXTERNAL_PLAYER = "key_preferred_external_player"
         private const val KEY_LYRICS_TRANSLATE_TARGET = "key_lyrics_translate_target"
+        private const val KEY_LYRICS_OFFSET_MS = "key_lyrics_offset_ms"
+        private const val KEY_LYRICS_PROVIDER_ORDER = "key_lyrics_provider_order"
+        private const val KEY_ENABLED_LYRICS_PROVIDERS = "key_enabled_lyrics_providers"
+        private const val KEY_BLUR_ENABLED = "key_blur_enabled"
+        private const val KEY_BLUR_STRENGTH = "key_blur_strength"
+        private const val KEY_POWER_SAVE_ENABLED = "key_power_save_enabled"
+        private const val KEY_POWER_SAVE_PREV_BLUR = "key_power_save_prev_blur"
+        private const val KEY_POWER_SAVE_PREV_HAPTIC = "key_power_save_prev_haptic"
+        private const val KEY_NEVER_SHOW_UPDATE_DIALOG = "key_never_show_update_dialog"
+        private const val KEY_IGNORED_UPDATE_VERSION = "key_ignored_update_version"
         private const val KEY_USER_NAME = "key_user_name"
         private const val KEY_DISCORD_RPC_ENABLED = "key_discord_rpc_enabled"
         private const val KEY_DISCORD_SHOW_SONG = "key_discord_show_song"
@@ -272,6 +283,79 @@ class UserPreferencesRepository(context: Context) : UserPreferencesProvider {
                 .getOrDefault(LyricsTranslateTarget.HINGLISH)
         }
         set(value) = prefs.edit().putString(KEY_LYRICS_TRANSLATE_TARGET, value.name).apply()
+
+    var lyricsOffsetMs: Int
+        get() = prefs.getInt(KEY_LYRICS_OFFSET_MS, 0).coerceIn(-2500, 2500)
+        set(value) = prefs.edit().putInt(KEY_LYRICS_OFFSET_MS, value.coerceIn(-2500, 2500)).apply()
+
+    var lyricsProviderOrder: List<LyricsProvider>
+        get() {
+            val raw = prefs.getString(KEY_LYRICS_PROVIDER_ORDER, null).orEmpty()
+            val parsed = raw.split(",")
+                .mapNotNull { token -> runCatching { LyricsProvider.valueOf(token.trim()) }.getOrNull() }
+                .distinct()
+            return (parsed + LyricsProvider.entries).distinct()
+        }
+        set(value) {
+            val normalized = (value + LyricsProvider.entries).distinct()
+            prefs.edit().putString(KEY_LYRICS_PROVIDER_ORDER, normalized.joinToString(",") { it.name }).apply()
+        }
+
+    var enabledLyricsProviders: Set<LyricsProvider>
+        get() {
+            if (!prefs.contains(KEY_ENABLED_LYRICS_PROVIDERS)) {
+                return LyricsProvider.entries.toSet()
+            }
+            val raw = prefs.getString(KEY_ENABLED_LYRICS_PROVIDERS, "").orEmpty()
+            if (raw.isBlank()) return emptySet()
+            val parsed = raw.split(",")
+                .mapNotNull { token -> runCatching { LyricsProvider.valueOf(token.trim()) }.getOrNull() }
+                .toSet()
+            return if (parsed.isEmpty()) LyricsProvider.entries.toSet() else parsed
+        }
+        set(value) {
+            prefs.edit()
+                .putString(KEY_ENABLED_LYRICS_PROVIDERS, value.joinToString(",") { it.name })
+                .apply()
+        }
+
+    var isBlurEnabled: Boolean
+        get() = prefs.getBoolean(KEY_BLUR_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_BLUR_ENABLED, value).apply()
+
+    var blurStrength: BlurStrength
+        get() {
+            val saved = prefs.getString(KEY_BLUR_STRENGTH, BlurStrength.BALANCED.name)
+            return runCatching { BlurStrength.valueOf(saved ?: BlurStrength.BALANCED.name) }
+                .getOrDefault(BlurStrength.BALANCED)
+        }
+        set(value) = prefs.edit().putString(KEY_BLUR_STRENGTH, value.name).apply()
+
+    var isPowerSaveEnabled: Boolean
+        get() = prefs.getBoolean(KEY_POWER_SAVE_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_POWER_SAVE_ENABLED, value).apply()
+
+    var powerSavePrevBlur: Boolean
+        get() = prefs.getBoolean(KEY_POWER_SAVE_PREV_BLUR, true)
+        set(value) = prefs.edit().putBoolean(KEY_POWER_SAVE_PREV_BLUR, value).apply()
+
+    var powerSavePrevHaptic: Boolean
+        get() = prefs.getBoolean(KEY_POWER_SAVE_PREV_HAPTIC, true)
+        set(value) = prefs.edit().putBoolean(KEY_POWER_SAVE_PREV_HAPTIC, value).apply()
+
+    var neverShowUpdateDialog: Boolean
+        get() = prefs.getBoolean(KEY_NEVER_SHOW_UPDATE_DIALOG, false)
+        set(value) = prefs.edit().putBoolean(KEY_NEVER_SHOW_UPDATE_DIALOG, value).apply()
+
+    var ignoredUpdateVersion: String?
+        get() = prefs.getString(KEY_IGNORED_UPDATE_VERSION, null)?.takeIf { it.isNotBlank() }
+        set(value) {
+            if (value.isNullOrBlank()) {
+                prefs.edit().remove(KEY_IGNORED_UPDATE_VERSION).apply()
+            } else {
+                prefs.edit().putString(KEY_IGNORED_UPDATE_VERSION, value).apply()
+            }
+        }
 
     var preloadMode: PreloadMode
         get() {

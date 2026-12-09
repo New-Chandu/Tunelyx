@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import com.chandyou.tunelyx.BuildConfig
 import com.chandyou.tunelyx.R
 import com.chandyou.tunelyx.data.UpdateChecker
+import com.chandyou.tunelyx.ui.components.LocalTunelyxWindowSpec
 import com.chandyou.tunelyx.ui.components.appleOverscroll
 import com.chandyou.tunelyx.ui.theme.TunelyxIcons
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
@@ -77,7 +79,8 @@ fun AboutScreen(
         updateState = updateState,
         isAutoUpdateEnabled = isAutoUpdateEnabled,
         onToggleAutoUpdate = { viewModel.setAutoUpdateCheckEnabled(it) },
-        onCheckForUpdates = { viewModel.checkForUpdates() },
+        onCheckForUpdates = { viewModel.checkForUpdates(forceDialog = true) },
+        onOpenUpdateDialog = { viewModel.openUpdatePromptDialog() },
         onOpenUrl = { url ->
             runCatching {
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -95,22 +98,26 @@ fun AboutScreenContent(
     isAutoUpdateEnabled: Boolean,
     onToggleAutoUpdate: (Boolean) -> Unit,
     onCheckForUpdates: () -> Unit,
+    onOpenUpdateDialog: () -> Unit = {},
     onOpenUrl: (String) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = TunelyxTheme.colors
     val dividerColor = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.08f else 0.10f)
+    val windowSpec = LocalTunelyxWindowSpec.current
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(colors.bgBase)
             .statusBarsPadding()
-            .navigationBarsPadding()
+            .navigationBarsPadding(),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(
             modifier = Modifier
+                .widthIn(max = windowSpec.maxSettingsWidth)
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .padding(top = 12.dp, bottom = 10.dp),
@@ -131,7 +138,7 @@ fun AboutScreenContent(
             Text(
                 text = "About",
                 style = MaterialTheme.typography.headlineMedium,
-                fontSize = 22.sp,
+                fontSize = 25.sp,
                 color = colors.textPrimary
             )
         }
@@ -139,6 +146,7 @@ fun AboutScreenContent(
         Column(
             modifier = Modifier
                 .weight(1f)
+                .widthIn(max = windowSpec.maxSettingsWidth)
                 .fillMaxWidth()
                 .appleOverscroll()
                 .verticalScroll(rememberScrollState())
@@ -321,7 +329,7 @@ fun AboutScreenContent(
                         )
                     }
                     Button(
-                        onClick = { onOpenUrl(updateState.releaseUrl) },
+                        onClick = onOpenUpdateDialog,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.accentGreen,
@@ -329,7 +337,11 @@ fun AboutScreenContent(
                         ),
                         modifier = Modifier.height(34.dp)
                     ) {
-                        Text("Open Release", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Update",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }

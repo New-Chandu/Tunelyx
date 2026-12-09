@@ -38,9 +38,9 @@ val Typography = Typography(
     headlineMedium = TextStyle(
         fontFamily = MusicalFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 24.sp,
-        lineHeight = 30.sp,
-        letterSpacing = (-0.2).sp
+        fontSize = 27.sp,
+        lineHeight = 33.sp,
+        letterSpacing = (-0.25).sp
     ),
     titleLarge = TextStyle(
         fontFamily = MusicalFontFamily,

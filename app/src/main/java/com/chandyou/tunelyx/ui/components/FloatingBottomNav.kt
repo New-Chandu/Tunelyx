@@ -2,6 +2,7 @@
 
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -42,6 +43,7 @@ import com.chandyou.tunelyx.ui.animations.DiscoverTabButton
 import com.chandyou.tunelyx.ui.animations.LibraryTabButton
 import com.chandyou.tunelyx.ui.animations.MusicInteractionPalette
 import com.chandyou.tunelyx.ui.animations.YouTabButton
+import com.chandyou.tunelyx.ui.animations.rememberReducedMotionEnabled
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
 
 enum class MainTab {
@@ -58,6 +60,7 @@ fun FloatingBottomNav(
     modifier: Modifier = Modifier
 ) {
     val colors = TunelyxTheme.colors
+    val reducedMotion = rememberReducedMotionEnabled()
     val navIconSize = if (showLabels) 23.dp else 25.dp
     val navTouchSize = if (showLabels) 25.dp else 30.dp
 
@@ -79,13 +82,13 @@ fun FloatingBottomNav(
             val homeInteractionSource = remember { MutableInteractionSource() }
             val isHomePressed by homeInteractionSource.collectIsPressedAsState()
             val homePressScale by animateFloatAsState(
-                targetValue = if (isHomePressed) 0.90f else 1.0f,
-                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessHigh),
+                targetValue = if (isHomePressed && !reducedMotion) 0.90f else 1.0f,
+                animationSpec = if (reducedMotion) snap() else spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessHigh),
                 label = "homePressScale"
             )
             val homeScale by animateFloatAsState(
-                targetValue = if (isHomeActive) 1.04f else 1.0f,
-                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
+                targetValue = if (isHomeActive && !reducedMotion) 1.04f else 1.0f,
+                animationSpec = if (reducedMotion) snap() else spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
                 label = "homeScale"
             )
 
@@ -100,12 +103,17 @@ fun FloatingBottomNav(
                         ambientColor = if (colors.isDark) Color(0xA0000000) else Color(0x22000000),
                         spotColor = if (colors.isDark) Color(0xFF000000) else Color(0x38000000)
                     )
-                    .clip(CircleShape)
-                    .background(if (isHomeActive) colors.accentGreenGlow else colors.bgGlass)
-                    .border(
-                        width = 1.dp,
-                        color = if (isHomeActive) colors.accentGreen else colors.borderSubtle,
-                        shape = CircleShape
+                    .frostedGlass(
+                        shape = CircleShape,
+                        tint = if (isHomeActive) {
+                            colors.accentGreenGlow.copy(alpha = (colors.accentGreenGlow.alpha * 0.95f).coerceIn(0.18f, 0.34f))
+                        } else {
+                            colors.bgGlass.copy(alpha = if (colors.isDark) 0.40f else 0.58f)
+                        },
+                        fallbackTint = if (isHomeActive) colors.accentGreenGlow else colors.bgGlass,
+                        borderColor = if (isHomeActive) colors.accentGreen else colors.borderSubtle,
+                        borderWidth = 1.dp,
+                        radiusScale = 1.0f
                     )
                     .clickable(
                         interactionSource = homeInteractionSource,
@@ -153,9 +161,14 @@ fun FloatingBottomNav(
                         ambientColor = if (colors.isDark) Color(0xA0000000) else Color(0x22000000),
                         spotColor = if (colors.isDark) Color(0xFF000000) else Color(0x38000000)
                     )
-                    .clip(CircleShape)
-                    .background(colors.bgGlass)
-                    .border(1.dp, colors.borderSubtle, CircleShape)
+                    .frostedGlass(
+                        shape = CircleShape,
+                        tint = colors.bgGlass.copy(alpha = if (colors.isDark) 0.40f else 0.58f),
+                        fallbackTint = colors.bgGlass,
+                        borderColor = colors.borderSubtle,
+                        borderWidth = 1.dp,
+                        radiusScale = 1.0f
+                    )
                     .padding(3.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
@@ -168,7 +181,7 @@ fun FloatingBottomNav(
 
                 val animatedFraction by animateFloatAsState(
                     targetValue = targetOffsetFraction,
-                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
+                    animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.72f, stiffness = 320f),
                     label = "slidingPillOffset"
                 )
 
@@ -219,6 +232,7 @@ private fun NavGroupItem(
     onClick: () -> Unit
 ) {
     val colors = TunelyxTheme.colors
+    val reducedMotion = rememberReducedMotionEnabled()
     val navIconSize = if (showLabels) 23.dp else 25.dp
     val navTouchSize = if (showLabels) 25.dp else 30.dp
 

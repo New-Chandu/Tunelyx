@@ -1,6 +1,8 @@
 ﻿package com.chandyou.tunelyx.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.animateColorAsState
@@ -28,11 +30,15 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -72,6 +78,7 @@ import coil.request.SuccessResult
 import com.chandyou.tunelyx.model.HapticIntensity
 import com.chandyou.tunelyx.model.SwipeDirection
 import com.chandyou.tunelyx.model.Track
+import com.chandyou.tunelyx.ui.animations.LocalPowerSaveMode
 import com.chandyou.tunelyx.viewmodel.TunelyxHapticStyle
 import com.chandyou.tunelyx.ui.animations.DiscoverTabButton
 import com.chandyou.tunelyx.ui.animations.LibraryTabButton
@@ -126,7 +133,7 @@ fun ImmersiveDock(
     val colors = TunelyxTheme.colors
     val context = LocalContext.current
     val density = LocalDensity.current
-    val reducedMotion = remember(context) { ArtworkAmbientHelper.isReducedMotionEnabled(context) }
+    val reducedMotion = LocalPowerSaveMode.current || remember(context) { ArtworkAmbientHelper.isReducedMotionEnabled(context) }
 
     // Keep MINI_PLAYER visible on Library/You whenever a track session is active (even while paused)
     val upperMode = when {
@@ -257,16 +264,14 @@ fun ImmersiveDock(
                             ambientColor = if (colors.isDark) Color(0xA0000000) else Color(0x250F172A),
                             spotColor = if (colors.isDark) Color(0xFF000000) else Color(0x400F172A)
                         )
-                        .clip(trayShape)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    upperSurfaceColor,
-                                    upperSurfaceColor.copy(alpha = (upperSurfaceColor.alpha * 0.99f).coerceIn(0f, 1f))
-                                )
-                            )
+                        .frostedGlass(
+                            shape = trayShape,
+                            tint = upperSurfaceColor.copy(alpha = if (colors.isDark) 0.40f else 0.58f),
+                            fallbackTint = upperSurfaceColor,
+                            borderColor = trayBorderColor,
+                            borderWidth = 1.dp,
+                            radiusScale = 1.0f
                         )
-                        .border(1.dp, trayBorderColor, trayShape)
                         .padding(top = 6.dp, bottom = 50.dp, start = 14.dp, end = 14.dp)
                 ) {
                     val neutralBtnBg = if (colors.isDark) Color(0x24FFFFFF) else Color(0x140E2A1F)
@@ -398,9 +403,14 @@ fun ImmersiveDock(
                         ambientColor = if (colors.isDark) Color(0xA0000000) else Color(0x25000000),
                         spotColor = if (colors.isDark) Color(0xFF000000) else Color(0x40000000)
                     )
-                    .clip(lowerShape)
-                    .background(lowerSurfaceColor)
-                    .border(0.8.dp, lowerBorderColor, lowerShape)
+                    .frostedGlass(
+                        shape = lowerShape,
+                        tint = if (colors.isDark) Color(0x6B111614) else Color(0x9EF8FAFC),
+                        fallbackTint = lowerSurfaceColor,
+                        borderColor = lowerBorderColor,
+                        borderWidth = 0.8.dp,
+                        radiusScale = 1.05f
+                    )
                     .padding(5.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
@@ -788,6 +798,677 @@ private fun ImmersiveNavItem(
                     maxLines = 1
                 )
             }
+        }
+    }
+}
+
+/**
+ * Right-side navigation rail + vertical action bar / mini-player for landscape phones,
+ * tablets, foldables, and wide/desktop windows.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun AdaptiveSideRailChrome(
+    currentTab: MainTab,
+    onTabSelected: (MainTab) -> Unit,
+    isImmersiveDockEnabled: Boolean,
+    showLabels: Boolean,
+    windowSpec: TunelyxWindowSpec,
+    activeTrack: Track?,
+    isPlaying: Boolean,
+    hasActiveAudioSession: Boolean,
+    activeDragDirectionFlow: StateFlow<SwipeDirection?>?,
+    dragIntensityFlow: StateFlow<Float>?,
+    canUndo: Boolean,
+    isHapticEnabled: Boolean,
+    hapticIntensity: HapticIntensity = HapticIntensity.LITE,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    isPopupOpen: Boolean = false,
+    isAutoScrollEnabled: Boolean = false,
+    onToggleAutoScroll: (() -> Unit)? = null,
+    onActionUndo: () -> Unit,
+    onActionDislike: () -> Unit,
+    onActionSkip: () -> Unit,
+    onActionBookmark: () -> Unit,
+    onActionLike: () -> Unit,
+    onMiniPlayerTogglePlayPause: () -> Unit,
+    onMiniPlayerMetaClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = TunelyxTheme.colors
+    val context = LocalContext.current
+    val view = LocalView.current
+    val reducedMotion = LocalPowerSaveMode.current || remember(context) {
+        ArtworkAmbientHelper.isReducedMotionEnabled(context)
+    }
+
+    var extractedAmbientColor by remember(activeTrack?.id) {
+        mutableStateOf(ArtworkAmbientHelper.getCachedColor(activeTrack?.artworkUrl))
+    }
+
+    LaunchedEffect(activeTrack?.id, activeTrack?.artworkUrl) {
+        val url = activeTrack?.artworkUrl
+        if (url.isNullOrBlank()) {
+            extractedAmbientColor = null
+            return@LaunchedEffect
+        }
+        ArtworkAmbientHelper.getCachedColor(url)?.let { cached ->
+            extractedAmbientColor = cached
+            return@LaunchedEffect
+        }
+        val req = ImageRequest.Builder(context)
+            .data(url)
+            .size(120)
+            .allowHardware(false)
+            .build()
+        val result = context.imageLoader.execute(req)
+        if (result is SuccessResult) {
+            val sampled = ArtworkAmbientHelper.extractDominantColor(result.drawable, cacheKey = url)
+            if (sampled != null) extractedAmbientColor = sampled
+        }
+    }
+
+    val hasLoadedTrack = activeTrack != null
+    val targetAmbient = if (hasLoadedTrack) {
+        extractedAmbientColor ?: activeTrack?.coverGradient?.firstOrNull() ?: colors.accentGreen
+    } else {
+        colors.accentGreen
+    }
+    val ambientColor by animateColorAsState(
+        targetValue = targetAmbient,
+        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 550, easing = FastOutSlowInEasing),
+        label = "sideRailAmbient"
+    )
+    val upperSurfaceColor = if (isImmersiveDockEnabled) {
+        ArtworkAmbientHelper.computeDockUpperSurfaceColor(
+            ambientColor = ambientColor,
+            isDark = colors.isDark,
+            paletteAccent = colors.accentGreen,
+            hasLoadedTrack = hasLoadedTrack
+        )
+    } else {
+        colors.cardBg
+    }
+
+    val neutralBtnBg = if (colors.isDark) Color(0x24FFFFFF) else Color(0x140E2A1F)
+    val neutralTint = if (colors.isDark) Color(0xFFF1F5F9) else Color(0xFF1F2D36)
+    val likeBg = if (!colors.isDark && colors.accentGreen == SpotifyGreen) {
+        Color(0xFF14DC6E)
+    } else {
+        colors.accentGreen
+    }
+    val isCompactHeight = windowSpec.isCompactHeight
+    val isLandscape = windowSpec.isLandscape
+    val landscapeCenterDp = remember(windowSpec.heightDp, windowSpec.widthDp, isLandscape, isCompactHeight) {
+        if (!isLandscape) {
+            if (isCompactHeight) 40 else 46
+        } else if (isCompactHeight) {
+            (windowSpec.heightDp * 0.132f).toInt().coerceIn(48, 58)
+        } else {
+            (windowSpec.heightDp * 0.086f).toInt().coerceIn(52, 64)
+        }
+    }
+    val landscapeSecondaryDp = remember(windowSpec.heightDp, windowSpec.widthDp, isLandscape, isCompactHeight) {
+        if (!isLandscape) {
+            if (isCompactHeight) 35 else 40
+        } else if (isCompactHeight) {
+            (windowSpec.heightDp * 0.112f).toInt().coerceIn(40, 48)
+        } else {
+            (windowSpec.heightDp * 0.072f).toInt().coerceIn(44, 54)
+        }
+    }
+    val landscapeNavIconDp = remember(windowSpec.heightDp, windowSpec.widthDp, isLandscape, isCompactHeight) {
+        if (!isLandscape) {
+            if (isCompactHeight) 20.dp else 21.dp
+        } else if (isCompactHeight) {
+            (windowSpec.heightDp * 0.056f).toInt().coerceIn(22, 26).dp
+        } else {
+            (windowSpec.heightDp * 0.036f).toInt().coerceIn(23, 27).dp
+        }
+    }
+    val showMiniPlayer = !isLandscape &&
+        (currentTab == MainTab.LIBRARY || currentTab == MainTab.YOU) &&
+        activeTrack != null &&
+        (isPlaying || hasActiveAudioSession)
+
+    val actionPillContent: @Composable () -> Unit = {
+        val dragDir = activeDragDirectionFlow?.collectAsState()?.value
+        val dragIntensity = dragIntensityFlow?.collectAsState()?.value ?: 0f
+        val pillShape = RoundedCornerShape(if (isCompactHeight && !isLandscape) 24.dp else 28.dp)
+        val trayBorderColor = if (isImmersiveDockEnabled && colors.isDark) {
+            ambientColor.copy(alpha = 0.35f)
+        } else {
+            colors.borderSubtle
+        }
+
+        Box(
+            modifier = Modifier
+                .shadow(
+                    elevation = if (colors.isDark) 20.dp else 12.dp,
+                    shape = pillShape,
+                    ambientColor = if (colors.isDark) Color(0xA0000000) else Color(0x250F172A),
+                    spotColor = if (colors.isDark) Color(0xFF000000) else Color(0x380F172A)
+                )
+                .frostedGlass(
+                    shape = pillShape,
+                    tint = upperSurfaceColor.copy(alpha = if (colors.isDark) 0.42f else 0.60f),
+                    fallbackTint = upperSurfaceColor,
+                    borderColor = trayBorderColor,
+                    borderWidth = 1.dp,
+                    radiusScale = 1.0f
+                )
+                .padding(
+                    horizontal = if (isCompactHeight && !isLandscape) 8.dp else 12.dp,
+                    vertical = if (isCompactHeight && !isLandscape) 10.dp else 12.dp
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            DiscoveryActionButtonColumn(
+                currentTrack = activeTrack,
+                activeDragDirection = dragDir,
+                dragIntensity = dragIntensity,
+                canUndo = canUndo,
+                isHapticEnabled = isHapticEnabled,
+                hapticIntensity = hapticIntensity,
+                neutralButtonBg = neutralBtnBg,
+                neutralButtonBorder = if (isImmersiveDockEnabled) Color.Transparent else colors.borderSubtle,
+                neutralIconTint = neutralTint,
+                likeFillColor = likeBg,
+                centerButtonSizeDp = landscapeCenterDp,
+                secondaryButtonSizeDp = landscapeSecondaryDp,
+                undoButtonSizeDp = landscapeSecondaryDp,
+                spacingDp = if (isLandscape) (if (isCompactHeight) 8 else 11) else (if (isCompactHeight) 6 else 9),
+                isAutoScrollEnabled = isAutoScrollEnabled,
+                onToggleAutoScroll = onToggleAutoScroll,
+                onActionUndo = onActionUndo,
+                onActionDislike = onActionDislike,
+                onActionSkip = onActionSkip,
+                onActionBookmark = onActionBookmark,
+                onActionLike = onActionLike
+            )
+        }
+    }
+
+    val navRailContent: @Composable (Boolean) -> Unit = { horizontalCompact ->
+        val navShape = RoundedCornerShape(24.dp)
+        val navSurface = if (isImmersiveDockEnabled) {
+            if (colors.isDark) Color(0xF5111614) else Color(0xFFFCFEFD)
+        } else {
+            colors.bgGlass
+        }
+        val lowerBorder = if (colors.isDark) Color(0x24FFFFFF) else Color(0x140F172A)
+        val isMonochromeLight = !colors.isDark && colors.accentGreen == Color(0xFF18181B)
+        val selectionPillBg = when {
+            colors.isDark -> colors.accentGreen.copy(alpha = if (colors.accentGreen == Color.White) 0.18f else 0.22f)
+            isMonochromeLight -> Color(0x1618181B)
+            else -> lerp(Color.White, colors.accentGreen, 0.18f)
+        }
+        val activeNavIconTint = when {
+            colors.isDark -> if (colors.accentGreen == Color.White) Color.White else Color(0xFFECFDF5)
+            isMonochromeLight -> Color(0xFF18181B)
+            else -> Color(0xFF0E1D17)
+        }
+        val activeNavLabelTint = when {
+            colors.isDark -> colors.accentGreen
+            isMonochromeLight -> Color(0xFF18181B)
+            else -> lerp(colors.accentGreen, Color(0xFF0F172A), 0.36f)
+        }
+        val navContainerWidth = when {
+            horizontalCompact && isLandscape -> if (showLabels) 74.dp else 62.dp
+            horizontalCompact -> if (showLabels) 66.dp else 54.dp
+            isLandscape -> if (windowSpec.widthDp >= 960) 158.dp else 148.dp
+            else -> 142.dp
+        }
+        val expandedRowHeight = if (isLandscape && windowSpec.heightDp >= 640) 48.dp else 42.dp
+
+        Column(
+            modifier = Modifier
+                .width(navContainerWidth)
+                .shadow(
+                    elevation = if (colors.isDark) 20.dp else 12.dp,
+                    shape = navShape,
+                    ambientColor = if (colors.isDark) Color(0xA0000000) else Color(0x22000000),
+                    spotColor = if (colors.isDark) Color(0xFF000000) else Color(0x38000000)
+                )
+                .frostedGlass(
+                    shape = navShape,
+                    tint = navSurface.copy(alpha = if (colors.isDark) 0.56f else 0.72f),
+                    fallbackTint = navSurface,
+                    borderColor = lowerBorder,
+                    borderWidth = 1.dp,
+                    radiusScale = 1.0f
+                )
+                .padding(if (horizontalCompact) 6.dp else 7.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isLandscape) 6.dp else 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            listOf(
+                MainTab.DISCOVER to "Discover",
+                MainTab.LIBRARY to "Library",
+                MainTab.YOU to "You"
+            ).forEach { (tab, label) ->
+                val isSelected = currentTab == tab
+                val inactiveTint = if (colors.isDark) Color(0xFF9CA3AF) else Color(0xFF3E4A59)
+                val itemShape = RoundedCornerShape(18.dp)
+
+                if (horizontalCompact) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(itemShape)
+                            .background(if (isSelected) selectionPillBg else Color.Transparent)
+                            .clickable { onTabSelected(tab) }
+                            .padding(vertical = if (showLabels) 8.dp else 11.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            SideRailTabIcon(
+                                tab = tab,
+                                isSelected = isSelected,
+                                activeTint = activeNavIconTint,
+                                inactiveTint = inactiveTint,
+                                iconSize = landscapeNavIconDp,
+                                onClick = { onTabSelected(tab) }
+                            )
+                            if (showLabels) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = if (isLandscape) 10.sp else 9.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) activeNavLabelTint else inactiveTint,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(expandedRowHeight)
+                            .clip(itemShape)
+                            .background(if (isSelected) selectionPillBg else Color.Transparent)
+                            .clickable { onTabSelected(tab) }
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SideRailTabIcon(
+                            tab = tab,
+                            isSelected = isSelected,
+                            activeTint = activeNavIconTint,
+                            inactiveTint = inactiveTint,
+                            iconSize = landscapeNavIconDp,
+                            onClick = { onTabSelected(tab) }
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontSize = if (isLandscape) 14.sp else 13.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (isSelected) activeNavLabelTint else inactiveTint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val miniPlayerCard: @Composable (Track) -> Unit = { track ->
+        val shape = RoundedCornerShape(22.dp)
+        val borderCol = if (colors.isDark) ambientColor.copy(alpha = 0.35f) else colors.borderSubtle
+        Row(
+            modifier = Modifier
+                .width(if (isCompactHeight) 146.dp else 142.dp)
+                .shadow(
+                    elevation = if (colors.isDark) 18.dp else 10.dp,
+                    shape = shape,
+                    spotColor = Color(0x28000000)
+                )
+                .frostedGlass(
+                    shape = shape,
+                    tint = upperSurfaceColor.copy(alpha = if (colors.isDark) 0.48f else 0.68f),
+                    fallbackTint = upperSurfaceColor,
+                    borderColor = borderCol,
+                    borderWidth = 1.dp,
+                    radiusScale = 1.0f
+                )
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onMiniPlayerMetaClick
+                )
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ImmersiveMiniPlayerMeta(
+                track = track,
+                isDark = colors.isDark,
+                textPrimary = colors.textPrimary,
+                textSecondary = colors.textSecondary,
+                sharedTransitionScope = sharedTransitionScope,
+                isPopupOpen = isPopupOpen,
+                modifier = Modifier.weight(1f)
+            )
+            val playSize = 32.dp
+            Box(
+                modifier = Modifier
+                    .size(playSize)
+                    .clip(CircleShape)
+                    .background(likeBg),
+                contentAlignment = Alignment.Center
+            ) {
+                MorphLikePlayPauseButton(
+                    mode = if (isPlaying && hasActiveAudioSession) LikePlayPauseMode.PAUSE else LikePlayPauseMode.PLAY,
+                    isLiked = false,
+                    onClick = {
+                        triggerControlHaptic(view, isHapticEnabled, hapticIntensity, TunelyxHapticStyle.CLICK)
+                        onMiniPlayerTogglePlayPause()
+                    },
+                    touchSize = playSize,
+                    iconSize = 16.dp,
+                    palette = MusicInteractionPalette(
+                        active = colors.onAccent,
+                        inactive = colors.onAccent,
+                        ripple = colors.accentGreenGlow,
+                        cutoutContrast = colors.bgBase
+                    )
+                )
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(end = 12.dp, top = 6.dp, bottom = 8.dp),
+        contentAlignment = Alignment.CenterEnd
+    ) {
+        if (isCompactHeight) {
+            // Side-by-side action + vertical nav capsules so 360dp-tall landscape phones never clip vertically
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (currentTab == MainTab.DISCOVER) {
+                    actionPillContent()
+                } else if (showMiniPlayer) {
+                    activeTrack?.let { miniPlayerCard(it) }
+                }
+                navRailContent(true)
+            }
+        } else {
+            // Tablet / foldable / tall window: single unified vertical stack on the right
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                navRailContent(false)
+                if (currentTab == MainTab.DISCOVER) {
+                    actionPillContent()
+                } else if (showMiniPlayer) {
+                    activeTrack?.let { miniPlayerCard(it) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SideRailTabIcon(
+    tab: MainTab,
+    isSelected: Boolean,
+    activeTint: Color,
+    inactiveTint: Color,
+    iconSize: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit
+) {
+    val touchSize = iconSize + 4.dp
+    when (tab) {
+        MainTab.DISCOVER -> DiscoverTabButton(
+            selected = isSelected,
+            onClick = onClick,
+            touchSize = touchSize,
+            iconSize = iconSize,
+            palette = MusicInteractionPalette(
+                active = activeTint,
+                inactive = inactiveTint,
+                ripple = activeTint.copy(alpha = 0.25f),
+                sparkle = activeTint
+            )
+        )
+        MainTab.LIBRARY -> LibraryTabButton(
+            selected = isSelected,
+            onClick = onClick,
+            touchSize = touchSize,
+            iconSize = iconSize,
+            palette = MusicInteractionPalette(
+                active = activeTint,
+                inactive = inactiveTint,
+                ripple = activeTint.copy(alpha = 0.25f)
+            )
+        )
+        MainTab.YOU -> YouTabButton(
+            selected = isSelected,
+            onClick = onClick,
+            touchSize = touchSize,
+            iconSize = iconSize,
+            palette = MusicInteractionPalette(
+                active = activeTint,
+                inactive = inactiveTint,
+                ripple = activeTint.copy(alpha = 0.25f),
+                sparkle = activeTint
+            )
+        )
+    }
+}
+
+/**
+ * Landscape-only bottom-center floating player pill shown on Library/You,
+ * sharing artwork geometry smoothly with the Discover card cover.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun LandscapeFloatingPlayerDock(
+    track: Track,
+    isPlaying: Boolean,
+    hasActiveAudioSession: Boolean,
+    isImmersiveDockEnabled: Boolean,
+    isHapticEnabled: Boolean,
+    hapticIntensity: HapticIntensity = HapticIntensity.LITE,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    onTogglePlayPause: () -> Unit,
+    onOpenPopup: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = TunelyxTheme.colors
+    val context = LocalContext.current
+    val view = LocalView.current
+    val reducedMotion = LocalPowerSaveMode.current || remember(context) {
+        ArtworkAmbientHelper.isReducedMotionEnabled(context)
+    }
+    var extractedAmbientColor by remember(track.id) {
+        mutableStateOf(ArtworkAmbientHelper.getCachedColor(track.artworkUrl))
+    }
+    LaunchedEffect(track.id, track.artworkUrl) {
+        val url = track.artworkUrl
+        if (url.isNullOrBlank()) {
+            extractedAmbientColor = null
+            return@LaunchedEffect
+        }
+        ArtworkAmbientHelper.getCachedColor(url)?.let { cached ->
+            extractedAmbientColor = cached
+            return@LaunchedEffect
+        }
+        val req = ImageRequest.Builder(context)
+            .data(url)
+            .size(120)
+            .allowHardware(false)
+            .build()
+        val result = context.imageLoader.execute(req)
+        if (result is SuccessResult) {
+            ArtworkAmbientHelper.extractDominantColor(result.drawable, cacheKey = url)?.let {
+                extractedAmbientColor = it
+            }
+        }
+    }
+
+    val targetAmbient = extractedAmbientColor ?: track.coverGradient.firstOrNull() ?: colors.accentGreen
+    val ambientColor by animateColorAsState(
+        targetValue = targetAmbient,
+        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 480, easing = FastOutSlowInEasing),
+        label = "landscapeDockAmbient"
+    )
+    val dockSurface = if (isImmersiveDockEnabled) {
+        ArtworkAmbientHelper.computeDockUpperSurfaceColor(
+            ambientColor = ambientColor,
+            isDark = colors.isDark,
+            paletteAccent = colors.accentGreen,
+            hasLoadedTrack = true
+        )
+    } else {
+        colors.bgSurfaceElevated
+    }
+    val dockShape = CircleShape
+    val dockBorder = if (colors.isDark) ambientColor.copy(alpha = 0.42f) else colors.borderSubtle.copy(alpha = 0.45f)
+    val dockInteraction = remember { MutableInteractionSource() }
+    val dockPressed by dockInteraction.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (dockPressed) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 560f),
+        label = "landscapeDockPress"
+    )
+    val artworkRequest = remember(track.id, track.artworkUrl, context) {
+        track.artworkUrl?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .size(144)
+                .crossfade(false)
+                .build()
+        }
+    }
+    val playBtnBg = if (!colors.isDark && colors.accentGreen == SpotifyGreen) {
+        Color(0xFF14DC6E)
+    } else {
+        colors.accentGreen
+    }
+    val artistsDisplay = remember(track.id, track.artist, track.artists) {
+        track.displayArtists().joinToString(", ")
+    }
+
+    Row(
+        modifier = modifier
+            .scale(pressScale)
+            .widthIn(min = 248.dp, max = 380.dp)
+            .shadow(
+                elevation = if (colors.isDark) 20.dp else 12.dp,
+                shape = dockShape,
+                ambientColor = if (colors.isDark) ambientColor.copy(alpha = 0.36f) else Color(0x28000000),
+                spotColor = if (colors.isDark) Color.Black else Color(0x36000000)
+            )
+            .frostedGlass(
+                shape = dockShape,
+                tint = dockSurface.copy(alpha = if (colors.isDark) 0.62f else 0.78f),
+                fallbackTint = dockSurface,
+                borderColor = dockBorder,
+                borderWidth = 1.dp,
+                radiusScale = 1.0f
+            )
+            .clickable(
+                interactionSource = dockInteraction,
+                indication = null,
+                onClick = onOpenPopup
+            )
+            .padding(start = 8.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        val artSharedMod = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
+            with(sharedTransitionScope) {
+                Modifier.sharedElement(
+                    sharedContentState = rememberSharedContentState(key = "landscape_art_${track.id}"),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    boundsTransform = BoundsTransform { _, _ ->
+                        spring(dampingRatio = 0.84f, stiffness = 360f)
+                    }
+                )
+            }
+        } else Modifier
+
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .then(artSharedMod)
+                .clip(CircleShape)
+                .background(Brush.linearGradient(track.coverGradient)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (artworkRequest != null) {
+                AsyncImage(
+                    model = artworkRequest,
+                    contentDescription = track.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.labelLarge,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = artistsDisplay,
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 11.5.sp,
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(playBtnBg),
+            contentAlignment = Alignment.Center
+        ) {
+            MorphLikePlayPauseButton(
+                mode = if (isPlaying && hasActiveAudioSession) LikePlayPauseMode.PAUSE else LikePlayPauseMode.PLAY,
+                isLiked = false,
+                onClick = {
+                    triggerControlHaptic(view, isHapticEnabled, hapticIntensity, TunelyxHapticStyle.CLICK)
+                    onTogglePlayPause()
+                },
+                touchSize = 36.dp,
+                iconSize = 18.dp,
+                palette = MusicInteractionPalette(
+                    active = colors.onAccent,
+                    inactive = colors.onAccent,
+                    ripple = colors.accentGreenGlow,
+                    cutoutContrast = colors.bgBase
+                )
+            )
         }
     }
 }

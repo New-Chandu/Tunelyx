@@ -16,10 +16,21 @@ data class TrackSearchGroup(
     val tracksByProvider: Map<MusicProvider, Track>
 ) {
     /**
-     * Returns the best playable representation for this song: prefers direct CDN streams over
-     * ytm:// lazy streams when matched across multiple providers.
+     * Returns the best playable representation for this song: prefers 0:00-aligned full streams
+     * (JioSaavn non-highlight or YT Music) over 30s highlight snippets so synced lyrics align across all platforms.
      */
     fun bestPlayableTrack(): Track {
+        fun isHighlightUrl(url: String?): Boolean {
+            if (url.isNullOrBlank()) return false
+            return url.contains("itunes.apple.com", ignoreCase = true) ||
+                url.contains("mzstatic.com", ignoreCase = true) ||
+                url.contains("_96_p", ignoreCase = true)
+        }
+        val fullDirect = tracksByProvider.values.firstOrNull { track ->
+            val url = track.previewUrl
+            !url.isNullOrBlank() && !YouTubeMusicProvider.isYtmPreviewUri(url) && !isHighlightUrl(url)
+        }
+        if (fullDirect != null) return fullDirect
         val directTrack = tracksByProvider.values.firstOrNull { track ->
             val url = track.previewUrl
             !url.isNullOrBlank() && !YouTubeMusicProvider.isYtmPreviewUri(url)

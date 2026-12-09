@@ -2,6 +2,7 @@ package com.chandyou.tunelyx.ui.screens.discover
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
@@ -14,6 +15,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -32,14 +34,18 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -74,6 +80,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
@@ -115,6 +122,10 @@ import com.chandyou.tunelyx.model.Track
 import com.chandyou.tunelyx.model.formatDuration
 import com.chandyou.tunelyx.ui.animations.MorphPlayPauseButton
 import com.chandyou.tunelyx.ui.animations.MusicInteractionPalette
+import com.chandyou.tunelyx.ui.animations.rememberReducedMotionEnabled
+import com.chandyou.tunelyx.ui.components.BlurStrength
+import com.chandyou.tunelyx.ui.components.artworkFrostBlur
+import com.chandyou.tunelyx.ui.components.frostedGlass
 import com.chandyou.tunelyx.ui.theme.ArtworkAmbientHelper
 import com.chandyou.tunelyx.ui.theme.TunelyxIcons
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
@@ -137,6 +148,8 @@ fun CardItem(
     cardColorOverlay: Color? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    landscapeSharedScope: SharedTransitionScope? = null,
+    landscapeAnimatedScope: AnimatedVisibilityScope? = null,
     onOpenDetails: () -> Unit = {},
     onShare: () -> Unit = {}
 ) {
@@ -167,8 +180,14 @@ fun CardItem(
         }
     }
 
+    val isBlurEnabled by viewModel.isBlurEnabled.collectAsState()
+    val blurStrength by viewModel.blurStrength.collectAsState()
+    val isArtworkBlurred = isFront && showSongInfo && isBlurEnabled
+
     val infoOverlayAlpha by animateFloatAsState(
-        targetValue = if (showSongInfo && isFront) 0.78f else 0f,
+        targetValue = if (showSongInfo && isFront) {
+            if (isBlurEnabled) 0.56f else 0.78f
+        } else 0f,
         animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
         label = "infoOverlayAlpha"
     )
@@ -179,7 +198,7 @@ fun CardItem(
         colors.borderSubtle
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .shadow(
@@ -201,6 +220,7 @@ fun CardItem(
             )
             .border(1.dp, ambientCardBorder, RoundedCornerShape(26.dp))
     ) {
+        val useHorizontalCard = maxHeight < 410.dp && maxWidth >= 290.dp
         if (cardColorOverlay != null) {
             Box(
                 modifier = Modifier
@@ -209,7 +229,28 @@ fun CardItem(
             )
         }
 
-        if (isImmersive) {
+        if (useHorizontalCard) {
+            CompactLandscapeTrackCardContent(
+                track = track,
+                displayArtistLine = displayArtistLine,
+                artworkRequest = artworkRequest,
+                ambientColor = ambientColor,
+                isImmersive = isImmersive,
+                isFront = isFront,
+                showSongInfo = showSongInfo,
+                blurStrength = blurStrength,
+                isArtworkBlurred = isArtworkBlurred,
+                infoOverlayAlpha = infoOverlayAlpha,
+                viewModel = viewModel,
+                onAmbientExtracted = { sampledAmbientColor = it },
+                onOpenDetails = onOpenDetails,
+                onShare = onShare,
+                sharedTransitionScope = sharedTransitionScope,
+                animatedVisibilityScope = animatedVisibilityScope,
+                landscapeSharedScope = landscapeSharedScope,
+                landscapeAnimatedScope = landscapeAnimatedScope
+            )
+        } else if (isImmersive) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -220,6 +261,7 @@ fun CardItem(
                         .fillMaxWidth()
                         .weight(1f)
                         .sharedKeyElement("art_${track.id}", isFront, sharedTransitionScope, animatedVisibilityScope)
+                        .sharedKeyElement("landscape_art_${track.id}", isFront, landscapeSharedScope, landscapeAnimatedScope)
                         .clip(RoundedCornerShape(18.dp))
                         .background(Brush.linearGradient(track.coverGradient))
                 ) {
@@ -237,7 +279,13 @@ fun CardItem(
                                     if (sampled != null) sampledAmbientColor = sampled
                                 }
                             },
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .artworkFrostBlur(
+                                    enabled = isArtworkBlurred,
+                                    strength = blurStrength,
+                                    factor = 0.88f
+                                )
                         )
                     }
 
@@ -341,11 +389,15 @@ fun CardItem(
                             modifier = Modifier
                                 .weight(1f)
                                 .padding(end = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Text(
                                 text = track.title,
                                 style = MaterialTheme.typography.titleLarge,
+                                fontSize = 22.sp,
+                                lineHeight = 26.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = (-0.4).sp,
                                 color = colors.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -374,12 +426,22 @@ fun CardItem(
 
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        CardTagPill(text = track.genre.displayName, textColor = colors.textSecondary)
+                        CardTagPill(
+                            text = track.genre.displayName,
+                            textColor = colors.textPrimary,
+                            accentColor = ambientColor,
+                            isEmphasized = true
+                        )
                         if (!track.language.isNullOrBlank()) {
-                            CardTagPill(text = track.language, textColor = colors.textSecondary)
+                            Text(
+                                text = "• ${track.language}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textTertiary,
+                                maxLines = 1
+                            )
                         }
                     }
 
@@ -396,6 +458,7 @@ fun CardItem(
                 track = track,
                 displayArtistLine = displayArtistLine,
                 artworkRequest = artworkRequest,
+                ambientColor = ambientColor,
                 isFront = isFront,
                 showSongInfo = showSongInfo,
                 viewModel = viewModel,
@@ -403,8 +466,249 @@ fun CardItem(
                 onOpenDetails = onOpenDetails,
                 onShare = onShare,
                 sharedTransitionScope = sharedTransitionScope,
-                animatedVisibilityScope = animatedVisibilityScope
+                animatedVisibilityScope = animatedVisibilityScope,
+                landscapeSharedScope = landscapeSharedScope,
+                landscapeAnimatedScope = landscapeAnimatedScope
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun CompactLandscapeTrackCardContent(
+    track: Track,
+    displayArtistLine: String,
+    artworkRequest: ImageRequest?,
+    ambientColor: Color,
+    isImmersive: Boolean,
+    isFront: Boolean,
+    showSongInfo: Boolean,
+    blurStrength: BlurStrength,
+    isArtworkBlurred: Boolean,
+    infoOverlayAlpha: Float,
+    viewModel: DiscoverViewModel,
+    onAmbientExtracted: (Color) -> Unit,
+    onOpenDetails: () -> Unit,
+    onShare: () -> Unit,
+    sharedTransitionScope: SharedTransitionScope?,
+    animatedVisibilityScope: AnimatedVisibilityScope?,
+    landscapeSharedScope: SharedTransitionScope? = null,
+    landscapeAnimatedScope: AnimatedVisibilityScope? = null
+) {
+    val colors = TunelyxTheme.colors
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val currentLyrics by if (isFront) viewModel.currentTrackLyrics.collectAsState() else remember { mutableStateOf(null) }
+    val isHighlightClip by if (isFront) viewModel.audioEngine.activeStreamIsHighlightClip.collectAsState() else remember { mutableStateOf(false) }
+    val resolvedDurSec by if (isFront) viewModel.audioEngine.resolvedAudioDurationSec.collectAsState() else remember { mutableStateOf(track.durationSeconds) }
+    val effectiveDurSec = if (resolvedDurSec > 0) resolvedDurSec else track.durationSeconds
+    val hasPlayableLyrics = remember(currentLyrics, track.id, effectiveDurSec, track.provider, isHighlightClip) {
+        currentLyrics.hasAlignedSyncedPreviewLyrics(track, isHighlightClip, effectiveDurSec)
+    }
+    var isHinglishTranslated by remember(track.id) { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Left square cover + synced live lyrics / full tap-lyrics pane
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .aspectRatio(1f)
+                .sharedKeyElement("art_${track.id}", isFront, sharedTransitionScope, animatedVisibilityScope)
+                .sharedKeyElement("landscape_art_${track.id}", isFront, landscapeSharedScope, landscapeAnimatedScope)
+                .shadow(
+                    elevation = if (isImmersive) 0.dp else 10.dp,
+                    shape = RoundedCornerShape(18.dp),
+                    spotColor = Color(0x40000000)
+                )
+                .clip(RoundedCornerShape(18.dp))
+                .background(Brush.linearGradient(track.coverGradient))
+                .let { mod ->
+                    if (!isImmersive) mod.border(1.dp, colors.borderSubtle, RoundedCornerShape(18.dp)) else mod
+                }
+        ) {
+            if (artworkRequest != null) {
+                AsyncImage(
+                    model = artworkRequest,
+                    contentDescription = track.title,
+                    contentScale = ContentScale.Crop,
+                    onSuccess = { state ->
+                        scope.launch {
+                            val sampled = ArtworkAmbientHelper.extractDominantColor(
+                                drawable = state.result.drawable,
+                                cacheKey = track.artworkUrl
+                            )
+                            if (sampled != null) onAmbientExtracted(sampled)
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .artworkFrostBlur(
+                            enabled = isArtworkBlurred,
+                            strength = blurStrength,
+                            factor = 0.88f
+                        )
+                )
+            }
+
+            if (infoOverlayAlpha > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Black.copy(alpha = (infoOverlayAlpha * 0.85f).coerceIn(0f, 0.86f)),
+                                0.5f to Color.Black.copy(alpha = infoOverlayAlpha),
+                                1f to Color.Black.copy(alpha = (infoOverlayAlpha * 1.15f).coerceIn(0f, 0.92f))
+                            )
+                        )
+                )
+            }
+
+            ArtworkBottomLiveLyricOverlay(
+                track = track,
+                isFront = isFront && !showSongInfo,
+                viewModel = viewModel,
+                usePillSurface = false,
+                isHinglishTranslated = isHinglishTranslated,
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showSongInfo && isFront,
+                enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(130, easing = FastOutSlowInEasing)),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
+            ) {
+                if (hasPlayableLyrics) {
+                    CardPlayableLyricsList(
+                        track = track,
+                        viewModel = viewModel,
+                        activeColor = Color.White,
+                        inactiveColor = Color.White.copy(alpha = 0.35f),
+                        isHinglishTranslated = isHinglishTranslated,
+                        onToggleTranslate = { isHinglishTranslated = !isHinglishTranslated },
+                        translateButtonOnDarkArtwork = true,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CardLinerDetails(
+                            track = track,
+                            audioEngine = viewModel.audioEngine,
+                            accentColor = colors.accentGreen,
+                            textColor = Color(0xE0FFFFFF),
+                            mutedColor = Color(0xB3FFFFFF),
+                            dividerColor = Color(0x40FFFFFF)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Right metadata + actions + play/pause & scrubber pane
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 6.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CardTagPill(
+                        text = track.genre.displayName,
+                        textColor = colors.textPrimary,
+                        accentColor = if (isImmersive) ambientColor else track.genre.baseColor,
+                        isEmphasized = true
+                    )
+                    if (!track.language.isNullOrBlank()) {
+                        Text(
+                            text = "• ${track.language}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textTertiary,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                if (isFront) {
+                    CardTopActionsRow(
+                        onShare = onShare,
+                        onOpenDetails = onOpenDetails
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = track.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontSize = 18.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.3).sp,
+                    color = colors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.sharedKeyBounds("title_${track.id}", isFront, sharedTransitionScope, animatedVisibilityScope)
+                )
+                Text(
+                    text = displayArtistLine,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.sharedKeyBounds("artist_${track.id}", isFront, sharedTransitionScope, animatedVisibilityScope)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FrontCardPlayPauseButton(
+                    isFront = isFront,
+                    audioEngine = viewModel.audioEngine,
+                    sizeDp = 34,
+                    iconSizeDp = 17,
+                    onHaptic = { viewModel.performHaptic(view, TunelyxHapticStyle.CLICK) }
+                )
+                Box(modifier = Modifier.weight(1f)) {
+                    FrontCardAudioScrubber(
+                        track = track,
+                        isFront = isFront,
+                        audioEngine = viewModel.audioEngine
+                    )
+                }
+            }
         }
     }
 }
@@ -415,6 +719,7 @@ private fun MinimalistVinylCardContent(
     track: Track,
     displayArtistLine: String,
     artworkRequest: ImageRequest?,
+    ambientColor: Color,
     isFront: Boolean,
     showSongInfo: Boolean,
     viewModel: DiscoverViewModel,
@@ -422,7 +727,9 @@ private fun MinimalistVinylCardContent(
     onOpenDetails: () -> Unit,
     onShare: () -> Unit,
     sharedTransitionScope: SharedTransitionScope?,
-    animatedVisibilityScope: AnimatedVisibilityScope?
+    animatedVisibilityScope: AnimatedVisibilityScope?,
+    landscapeSharedScope: SharedTransitionScope? = null,
+    landscapeAnimatedScope: AnimatedVisibilityScope? = null
 ) {
     val colors = TunelyxTheme.colors
     val view = LocalView.current
@@ -430,43 +737,7 @@ private fun MinimalistVinylCardContent(
     val context = LocalContext.current
     val isPlaying by if (isFront) viewModel.audioEngine.isPlaying.collectAsState() else remember { mutableStateOf(false) }
     val isActivelySpinning = isPlaying && isFront
-
-    // Preserves vinyl rotation cleanly when paused without wasting CPU/GPU on hidden infinite transitions
-    var vinylAngle by remember(track.id) { mutableFloatStateOf(0f) }
-    LaunchedEffect(track.id, isActivelySpinning) {
-        if (!isActivelySpinning) return@LaunchedEffect
-        var lastNanos = 0L
-        while (isActive) {
-            withFrameNanos { nanos ->
-                if (lastNanos != 0L) {
-                    val deltaSec = (nanos - lastNanos) / 1_000_000_000f
-                    vinylAngle = (vinylAngle + deltaSec * 48f) % 360f
-                }
-                lastNanos = nanos
-            }
-        }
-    }
-
-    val tonearmAngle by animateFloatAsState(
-        targetValue = if (isActivelySpinning) 0f else -26f,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessLow),
-        label = "tonearmAngle"
-    )
-    val vinylOffset by animateDpAsState(
-        targetValue = if (isActivelySpinning) 54.dp else 24.dp,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
-        label = "vinylOffset"
-    )
-
-    val labelThumbRequest = remember(track.id, track.artworkUrl, context) {
-        track.artworkUrl?.let { url ->
-            ImageRequest.Builder(context)
-                .data(url)
-                .size(128)
-                .crossfade(false)
-                .build()
-        }
-    }
+    val reducedMotion = rememberReducedMotionEnabled()
 
     val currentLyrics by if (isFront) viewModel.currentTrackLyrics.collectAsState() else remember { mutableStateOf(null) }
     val isHighlightClip by if (isFront) viewModel.audioEngine.activeStreamIsHighlightClip.collectAsState() else remember { mutableStateOf(false) }
@@ -477,28 +748,16 @@ private fun MinimalistVinylCardContent(
     }
     var isHinglishTranslated by remember(track.id) { mutableStateOf(false) }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        AnimatedVisibility(
-            visible = isFront && !(showSongInfo && hasPlayableLyrics),
-            enter = fadeIn(tween(160)),
-            exit = fadeOut(tween(120)),
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 14.dp, end = 14.dp)
-        ) {
-            CardTopActionsRow(
-                onShare = onShare,
-                onOpenDetails = onOpenDetails
-            )
-        }
-
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val compactTopSpacer = if (maxHeight < 480.dp) 18.dp else 34.dp
+        val sleeveMaxSize = (maxHeight * 0.44f).coerceIn(132.dp, 208.dp)
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(20.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Spacer(modifier = Modifier.height(34.dp))
+            Spacer(modifier = Modifier.height(compactTopSpacer))
 
             Box(
                 modifier = Modifier
@@ -506,97 +765,22 @@ private fun MinimalistVinylCardContent(
                     .weight(1f, fill = true),
                 contentAlignment = Alignment.Center
             ) {
-                if (isActivelySpinning) {
-                    val rippleInf = rememberInfiniteTransition(label = "spindleRipple")
-                    val rippleWave by rippleInf.animateFloat(
-                        initialValue = 0f,
-                        targetValue = 1f,
-                        animationSpec = infiniteRepeatable(tween(2200, easing = FastOutSlowInEasing), RepeatMode.Restart),
-                        label = "spindleWave"
-                    )
-                    Box(
-                        modifier = Modifier
-                            .offset(x = vinylOffset)
-                            .size(150.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val center = Offset(size.width / 2f, size.height / 2f)
-                            val maxRadius = size.width / 2f
-                            val currentRadius = maxRadius * (0.35f + 0.65f * rippleWave)
-                            val alpha = (1f - rippleWave).coerceIn(0f, 0.45f)
-                            drawCircle(
-                                color = colors.accentGreen.copy(alpha = alpha),
-                                radius = currentRadius,
-                                center = center,
-                                style = Stroke(width = 1.5.dp.toPx())
-                            )
-                        }
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .offset(x = vinylOffset)
-                        .size(154.dp)
-                        .rotate(vinylAngle)
-                        .clip(CircleShape)
-                        .background(Color(0xFF0F0F13))
-                        .border(1.dp, Color(0x33FFFFFF), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val center = Offset(size.width / 2f, size.height / 2f)
-                        listOf(26.dp.toPx(), 38.dp.toPx(), 50.dp.toPx(), 62.dp.toPx(), 70.dp.toPx()).forEach { r ->
-                            drawCircle(
-                                color = Color(0x18FFFFFF),
-                                radius = r,
-                                center = center,
-                                style = Stroke(width = 0.8.dp.toPx())
-                            )
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(50.dp)
-                            .clip(CircleShape)
-                            .background(Brush.linearGradient(track.coverGradient))
-                            .border(1.dp, Color(0x40FFFFFF), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (labelThumbRequest != null) {
-                            AsyncImage(
-                                model = labelThumbRequest,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(10.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFDDDDDD))
-                                .border(1.dp, Color(0xFF555555), CircleShape)
-                        )
-                    }
-                }
-
                 val sleeveScale by animateFloatAsState(
-                    targetValue = if (isActivelySpinning) 1.02f else 1.0f,
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
+                    targetValue = if (isActivelySpinning && !reducedMotion) 1.02f else 1.0f,
+                    animationSpec = if (reducedMotion) snap() else spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
                     label = "sleeveScale"
                 )
+                val artShape = RoundedCornerShape(22.dp)
                 Box(
                     modifier = Modifier
                         .scale(sleeveScale)
-                        .size(160.dp)
+                        .size(sleeveMaxSize)
                         .sharedKeyElement("art_${track.id}", isFront, sharedTransitionScope, animatedVisibilityScope)
-                        .shadow(elevation = 14.dp, shape = RoundedCornerShape(22.dp), spotColor = Color(0x40000000))
-                        .clip(RoundedCornerShape(22.dp))
+                        .sharedKeyElement("landscape_art_${track.id}", isFront, landscapeSharedScope, landscapeAnimatedScope)
+                        .shadow(elevation = 14.dp, shape = artShape, spotColor = Color(0x40000000))
+                        .clip(artShape)
                         .background(Brush.linearGradient(track.coverGradient))
-                        .border(1.dp, colors.borderSubtle, RoundedCornerShape(22.dp)),
+                        .border(1.dp, colors.borderSubtle, artShape),
                     contentAlignment = Alignment.Center
                 ) {
                     if (artworkRequest != null) {
@@ -616,105 +800,27 @@ private fun MinimalistVinylCardContent(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxHeight()
-                            .width(8.dp)
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(Color.Transparent, Color(0x33000000))
-                                )
-                            )
-                    )
-                }
 
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 4.dp, end = 12.dp)
-                        .size(width = 64.dp, height = 120.dp)
-                        .graphicsLayer {
-                            rotationZ = tonearmAngle
-                            transformOrigin = TransformOrigin(0.85f, 0.15f)
-                        }
-                ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val pivot = Offset(size.width * 0.85f, size.height * 0.15f)
-                        val head = Offset(size.width * 0.25f, size.height * 0.88f)
-                        drawCircle(color = Color(0xFFCCCCCC), radius = 7.dp.toPx(), center = pivot)
-                        drawCircle(color = Color(0xFF666666), radius = 4.dp.toPx(), center = pivot)
-                        drawLine(
-                            color = Color(0xFFDDDDDD),
-                            start = pivot,
-                            end = head,
-                            strokeWidth = 2.5.dp.toPx(),
-                            cap = StrokeCap.Round
-                        )
-                        drawRoundRect(
-                            color = Color(0xFF222222),
-                            topLeft = Offset(head.x - 5.dp.toPx(), head.y - 4.dp.toPx()),
-                            size = Size(10.dp.toPx(), 14.dp.toPx()),
-                            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
-                        )
-                    }
-                }
-
-                ArtworkBottomLiveLyricOverlay(
-                    track = track,
-                    isFront = isFront && !showSongInfo,
-                    viewModel = viewModel,
-                    usePillSurface = true,
-                    isHinglishTranslated = isHinglishTranslated,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 4.dp)
-                )
-
-                this@Column.AnimatedVisibility(
-                    visible = showSongInfo && isFront && hasPlayableLyrics,
-                    enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
-                    exit = fadeOut(tween(140, easing = FastOutSlowInEasing)),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(colors.bgSurfaceElevated.copy(alpha = 0.94f))
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    CardPlayableLyricsList(
+                    ArtworkBottomLiveLyricOverlay(
                         track = track,
+                        isFront = isFront && !showSongInfo,
                         viewModel = viewModel,
-                        activeColor = colors.textPrimary,
-                        inactiveColor = colors.textSecondary.copy(alpha = 0.38f),
+                        usePillSurface = false,
                         isHinglishTranslated = isHinglishTranslated,
-                        onToggleTranslate = { isHinglishTranslated = !isHinglishTranslated },
-                        translateButtonOnDarkArtwork = false,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.align(Alignment.BottomCenter)
                     )
                 }
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                AnimatedVisibility(
-                    visible = showSongInfo && isFront && !hasPlayableLyrics,
-                    enter = fadeIn(tween(170, easing = FastOutSlowInEasing)) + expandVertically(tween(170, easing = FastOutSlowInEasing)),
-                    exit = fadeOut(tween(130, easing = FastOutSlowInEasing)) + shrinkVertically(tween(140, easing = FastOutSlowInEasing))
-                ) {
-                    CardLinerDetails(
-                        track = track,
-                        audioEngine = viewModel.audioEngine,
-                        accentColor = colors.accentGreen,
-                        textColor = colors.textSecondary,
-                        mutedColor = colors.textTertiary,
-                        dividerColor = colors.borderSubtle,
-                        modifier = Modifier.padding(bottom = 4.dp)
-                    )
-                }
 
                 Text(
                     text = track.title,
                     style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Black,
+                    fontSize = 22.sp,
+                    lineHeight = 26.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.4).sp,
                     color = colors.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -730,6 +836,7 @@ private fun MinimalistVinylCardContent(
                         text = displayArtistLine,
                         style = MaterialTheme.typography.bodyMedium,
                         fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
                         color = colors.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -748,12 +855,22 @@ private fun MinimalistVinylCardContent(
                 }
 
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    CardTagPill(text = track.genre.displayName, textColor = colors.textPrimary)
+                    CardTagPill(
+                        text = track.genre.displayName,
+                        textColor = colors.textPrimary,
+                        accentColor = track.genre.baseColor,
+                        isEmphasized = true
+                    )
                     if (!track.language.isNullOrBlank()) {
-                        CardTagPill(text = track.language, textColor = colors.textSecondary)
+                        Text(
+                            text = "• ${track.language}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textTertiary,
+                            maxLines = 1
+                        )
                     }
                 }
 
@@ -763,6 +880,66 @@ private fun MinimalistVinylCardContent(
                     audioEngine = viewModel.audioEngine
                 )
             }
+        }
+
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showSongInfo && isFront,
+            enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(140, easing = FastOutSlowInEasing)),
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(26.dp))
+                .background(colors.bgSurfaceElevated)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            ambientColor.copy(alpha = if (colors.isDark) 0.16f else 0.08f),
+                            Color.Transparent
+                        )
+                    )
+                )
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            if (hasPlayableLyrics) {
+                CardPlayableLyricsList(
+                    track = track,
+                    viewModel = viewModel,
+                    activeColor = colors.textPrimary,
+                    inactiveColor = colors.textSecondary.copy(alpha = 0.40f),
+                    isHinglishTranslated = isHinglishTranslated,
+                    onToggleTranslate = { isHinglishTranslated = !isHinglishTranslated },
+                    translateButtonOnDarkArtwork = false,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CardLinerDetails(
+                        track = track,
+                        audioEngine = viewModel.audioEngine,
+                        accentColor = colors.accentGreen,
+                        textColor = colors.textPrimary,
+                        mutedColor = colors.textSecondary,
+                        dividerColor = colors.borderSubtle
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = isFront && !(showSongInfo && hasPlayableLyrics),
+            enter = fadeIn(tween(160)),
+            exit = fadeOut(tween(120)),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 14.dp, end = 14.dp)
+        ) {
+            CardTopActionsRow(
+                onShare = onShare,
+                onOpenDetails = onOpenDetails
+            )
         }
     }
 }
@@ -951,7 +1128,10 @@ internal fun ArtworkBottomLiveLyricOverlay(
     val colors = TunelyxTheme.colors
     val lyrics by if (isFront) viewModel.currentTrackLyrics.collectAsState() else remember { mutableStateOf(null) }
     val translateTarget by viewModel.lyricsTranslateTarget.collectAsState()
+    val lyricsOffsetMs by viewModel.lyricsOffsetMs.collectAsState()
     val positionMsState = if (isFront) viewModel.audioEngine.currentPositionMs.collectAsState() else remember { mutableStateOf(0L) }
+    val isPlaying by if (isFront) viewModel.audioEngine.isPlaying.collectAsState() else remember { mutableStateOf(false) }
+    val isBlurEnabled by viewModel.isBlurEnabled.collectAsState()
     val isHighlightClip by if (isFront) viewModel.audioEngine.activeStreamIsHighlightClip.collectAsState() else remember { mutableStateOf(false) }
     val resolvedDurSec by if (isFront) viewModel.audioEngine.resolvedAudioDurationSec.collectAsState() else remember { mutableStateOf(track.durationSeconds) }
     val effectiveDurSec = if (resolvedDurSec > 0) resolvedDurSec else track.durationSeconds
@@ -976,113 +1156,253 @@ internal fun ArtworkBottomLiveLyricOverlay(
         target = translateTarget
     )
     val playableLines = translatedState.lines
-    val activeIdx by remember(validLyrics, playableLines) {
+    val hasSynced = validLyrics != null && playableLines.isNotEmpty()
+
+    val adjustedPositionMs = (positionMsState.value + lyricsOffsetMs).coerceAtLeast(0L)
+    val activeIdx by remember(validLyrics, playableLines, lyricsOffsetMs) {
         derivedStateOf {
             if (validLyrics != null && playableLines.isNotEmpty()) {
-                validLyrics.activeLineIndex(positionMsState.value, playableLines)
+                validLyrics.activeLineIndex((positionMsState.value + lyricsOffsetMs).coerceAtLeast(0L), playableLines)
             } else -1
         }
     }
     val activeLine = playableLines.getOrNull(activeIdx)
+    val activeLineWords = remember(activeIdx, activeLine, playableLines, validLyrics) {
+        if (validLyrics != null && activeLine != null && activeIdx in playableLines.indices) {
+            validLyrics.resolvedWordsForLine(activeIdx, playableLines)
+        } else emptyList()
+    }
+    val inInstrumentalOrIntroGap = remember(activeIdx, activeLine, activeLineWords, playableLines, adjustedPositionMs, hasSynced) {
+        if (!hasSynced) {
+            false
+        } else if (activeLine == null || activeIdx < 0) {
+            true
+        } else if (isMusicOnlyLyricText(activeLine.text)) {
+            true
+        } else {
+            val vocalEndMs = activeLineWords.lastOrNull()?.endMs
+                ?: activeLine.endTimestampMs
+                ?: ((activeLine.timestampMs ?: 0L) + 3_500L)
+            val nextStartMs = playableLines.getOrNull(activeIdx + 1)?.timestampMs
+            when {
+                nextStartMs != null -> (nextStartMs - vocalEndMs) >= 1_500L && adjustedPositionMs > vocalEndMs + 350L
+                activeIdx == playableLines.lastIndex -> adjustedPositionMs > vocalEndMs + 850L
+                else -> false
+            }
+        }
+    }
+
+    val showMusicIndicator = isFront && hasSynced && inInstrumentalOrIntroGap && isPlaying
+    val currentVocalLine = if (isFront && hasSynced && !inInstrumentalOrIntroGap) activeLine else null
+    val isOverlayVisible = showMusicIndicator || currentVocalLine != null
+
     var lastShownLine by remember(track.id) { mutableStateOf<LyricLine?>(null) }
     var lastShownIndex by remember(track.id) { mutableIntStateOf(-1) }
-    if (activeLine != null && activeIdx >= 0) {
-        lastShownLine = activeLine
+    var lastWasMusicIndicator by remember(track.id) { mutableStateOf(false) }
+    if (currentVocalLine != null) {
+        lastShownLine = currentVocalLine
         lastShownIndex = activeIdx
+        lastWasMusicIndicator = false
+    } else if (showMusicIndicator) {
+        lastWasMusicIndicator = true
+    }
+
+    val liveContentState: Pair<Int, LyricLine?> = when {
+        showMusicIndicator -> -2 to null
+        currentVocalLine != null -> activeIdx to currentVocalLine
+        lastWasMusicIndicator -> -2 to null
+        else -> lastShownIndex to lastShownLine
     }
 
     AnimatedVisibility(
-        visible = isFront && activeLine != null,
-        enter = fadeIn(tween(260, easing = FastOutSlowInEasing)) +
-            slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 2 } +
-            scaleIn(initialScale = 0.95f, animationSpec = tween(240, easing = FastOutSlowInEasing)),
-        exit = fadeOut(tween(180, easing = FastOutSlowInEasing)) +
-            slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { -it / 3 } +
-            scaleOut(targetScale = 0.95f, animationSpec = tween(180, easing = FastOutSlowInEasing)),
+        visible = isOverlayVisible,
+        enter = fadeIn(tween(340, easing = FastOutSlowInEasing)) +
+            expandVertically(
+                animationSpec = tween(320, easing = FastOutSlowInEasing),
+                expandFrom = Alignment.Bottom
+            ) +
+            slideInVertically(tween(340, easing = FastOutSlowInEasing)) { it / 2 },
+        exit = fadeOut(tween(260, easing = FastOutSlowInEasing)) +
+            shrinkVertically(
+                animationSpec = tween(260, easing = FastOutSlowInEasing),
+                shrinkTowards = Alignment.Bottom
+            ) +
+            slideOutVertically(tween(240, easing = FastOutSlowInEasing)) { it / 3 },
         modifier = modifier.fillMaxWidth()
     ) {
-        val displayLine = activeLine ?: lastShownLine ?: return@AnimatedVisibility
+        val pillShape = RoundedCornerShape(14.dp)
         val containerModifier = if (usePillSurface) {
             Modifier
+                .fillMaxWidth()
                 .padding(horizontal = 12.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(colors.bgGlass)
-                .border(0.8.dp, colors.borderSubtle, RoundedCornerShape(14.dp))
-                .padding(horizontal = 12.dp, vertical = 7.dp)
+                .clip(pillShape)
+                .background(colors.bgGlass.copy(alpha = if (isBlurEnabled) 0.80f else 0.94f))
+                .border(0.8.dp, colors.borderSubtle, pillShape)
+                .padding(horizontal = 14.dp, vertical = 8.dp)
         } else {
             Modifier
                 .fillMaxWidth()
                 .background(
                     Brush.verticalGradient(
                         0f to Color.Transparent,
-                        0.32f to Color(0x90000000),
-                        1f to Color(0xCC000000)
+                        0.30f to Color(0x94000000),
+                        1f to Color(0xD2000000)
                     )
                 )
-                .padding(start = 14.dp, end = 14.dp, top = 22.dp, bottom = 12.dp)
+                .padding(start = 14.dp, end = 14.dp, top = 26.dp, bottom = 12.dp)
         }
 
         val activeWordColor = if (usePillSurface) colors.accentGreen else Color.White
         val upcomingColor = if (usePillSurface) colors.textSecondary.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.44f)
+        val maxWordFlowChars = if (usePillSurface) 34 else 48
 
         Box(
-            modifier = containerModifier,
-            contentAlignment = Alignment.Center
+            modifier = containerModifier.clipToBounds(),
+            contentAlignment = Alignment.CenterStart
         ) {
             AnimatedContent(
-                targetState = Pair(lastShownIndex, displayLine),
+                targetState = liveContentState,
+                contentAlignment = Alignment.CenterStart,
                 transitionSpec = {
-                    (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
-                        slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it / 2 } +
-                        scaleIn(initialScale = 0.96f, animationSpec = tween(200)))
+                    (fadeIn(tween(300, easing = FastOutSlowInEasing)) +
+                        slideInVertically(tween(300, easing = FastOutSlowInEasing)) { it / 3 } +
+                        scaleIn(initialScale = 0.96f, animationSpec = tween(260)))
                         .togetherWith(
-                            fadeOut(tween(160, easing = FastOutSlowInEasing)) +
-                                slideOutVertically(tween(160, easing = FastOutSlowInEasing)) { -it / 2 } +
-                                scaleOut(targetScale = 0.96f, animationSpec = tween(160))
+                            fadeOut(tween(210, easing = FastOutSlowInEasing)) +
+                                slideOutVertically(tween(210, easing = FastOutSlowInEasing)) { -it / 3 } +
+                                scaleOut(targetScale = 0.96f, animationSpec = tween(200))
                         )
                 },
-                label = "artworkLiveLyricLine"
+                label = "artworkLiveLyricLine",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp)
             ) { (lineIdx, animatedLine) ->
-                val resolvedWords = remember(lineIdx, animatedLine, playableLines, validLyrics) {
-                    if (validLyrics != null && lineIdx in playableLines.indices) {
-                        validLyrics.resolvedWordsForLine(lineIdx, playableLines)
-                    } else emptyList()
-                }
-                if (resolvedWords.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        maxLines = 2,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        resolvedWords.forEach { word ->
-                            AnimatedLyricWord(
-                                word = word,
-                                currentTimeProvider = { positionMsState.value },
-                                activeColor = activeWordColor,
-                                inactiveColor = upcomingColor,
-                                fontSize = 13.5.sp,
-                                lineHeight = 18.sp,
-                                liftDp = 2.dp,
-                                popAmount = 0.03f
-                            )
-                        }
-                    }
-                } else {
-                    Text(
-                        text = animatedLine.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = activeWordColor,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth()
+                if (lineIdx == -2 || animatedLine == null) {
+                    AnimatedMusicNotesIndicator(
+                        tint = activeWordColor,
+                        isPlaying = isPlaying,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp)
                     )
+                } else {
+                    val resolvedWords = remember(lineIdx, animatedLine, playableLines, validLyrics) {
+                        if (validLyrics != null && lineIdx in playableLines.indices) {
+                            validLyrics.resolvedWordsForLine(lineIdx, playableLines)
+                        } else emptyList()
+                    }
+                    if (resolvedWords.isNotEmpty() && animatedLine.text.length <= maxWordFlowChars) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.Start),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            maxLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            resolvedWords.forEach { word ->
+                                AnimatedLyricWord(
+                                    word = word,
+                                    currentTimeProvider = { (positionMsState.value + lyricsOffsetMs).coerceAtLeast(0L) },
+                                    activeColor = activeWordColor,
+                                    inactiveColor = upcomingColor,
+                                    fontSize = 15.5.sp,
+                                    lineHeight = 20.sp,
+                                    liftDp = 1.5.dp,
+                                    popAmount = 0.025f
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = animatedLine.text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 15.5.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = activeWordColor,
+                            textAlign = TextAlign.Start,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+internal fun isMusicOnlyLyricText(raw: String): Boolean {
+    val trimmed = raw.trim().lowercase()
+    if (trimmed.isEmpty()) return true
+    if (trimmed in setOf("[music]", "(music)", "music", "[instrumental]", "(instrumental)", "instrumental", "[interlude]", "(interlude)")) {
+        return true
+    }
+    return trimmed.none { it.isLetterOrDigit() }
+}
+
+@Composable
+private fun AnimatedMusicNotesIndicator(
+    tint: Color,
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val phaseA: Float
+    val phaseB: Float
+    if (isPlaying) {
+        val transition = rememberInfiniteTransition(label = "musicWaitNotes")
+        val a by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "noteBobA"
+        )
+        val b by transition.animateFloat(
+            initialValue = 1f,
+            targetValue = 0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1050, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "noteBobB"
+        )
+        phaseA = a
+        phaseB = b
+    } else {
+        phaseA = 0.5f
+        phaseB = 0.5f
+    }
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.Start)
+    ) {
+        Icon(
+            imageVector = TunelyxIcons.MusicNote,
+            contentDescription = "Music playing",
+            tint = tint.copy(alpha = 0.72f + 0.28f * phaseA),
+            modifier = Modifier
+                .size(16.dp)
+                .graphicsLayer {
+                    translationY = (-3.dp.toPx()) * (phaseA - 0.5f)
+                    rotationZ = -6f + 12f * phaseA
+                }
+        )
+        Icon(
+            imageVector = TunelyxIcons.MusicNote,
+            contentDescription = null,
+            tint = tint.copy(alpha = 0.52f + 0.34f * phaseB),
+            modifier = Modifier
+                .size(13.dp)
+                .graphicsLayer {
+                    translationY = (-2.5.dp.toPx()) * (phaseB - 0.5f)
+                    rotationZ = 6f - 12f * phaseB
+                }
+        )
     }
 }
 
@@ -1101,6 +1421,7 @@ internal fun CardPlayableLyricsList(
     val view = LocalView.current
     val lyrics by viewModel.currentTrackLyrics.collectAsState()
     val translateTarget by viewModel.lyricsTranslateTarget.collectAsState()
+    val lyricsOffsetMs by viewModel.lyricsOffsetMs.collectAsState()
     val positionMsState = viewModel.audioEngine.currentPositionMs.collectAsState()
     val isHighlightClip by viewModel.audioEngine.activeStreamIsHighlightClip.collectAsState()
     val resolvedDurSec by viewModel.audioEngine.resolvedAudioDurationSec.collectAsState()
@@ -1137,7 +1458,7 @@ internal fun CardPlayableLyricsList(
         FlowyLyricsView(
             validLyrics = validLyrics,
             lyrics = displayLines,
-            currentTimeProvider = { positionMsState.value },
+            currentTimeProvider = { (positionMsState.value + lyricsOffsetMs).coerceAtLeast(0L) },
             activeColor = activeColor,
             inactiveColor = inactiveColor,
             modifier = Modifier.fillMaxSize()
@@ -1227,6 +1548,15 @@ private fun FlowyLyricsView(
 ) {
     val listState = rememberLazyListState()
     val density = LocalDensity.current
+    var isBlurDisabled by remember(validLyrics.trackId) { mutableStateOf(false) }
+
+    LaunchedEffect(listState.interactionSource, validLyrics.trackId) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                isBlurDisabled = true
+            }
+        }
+    }
 
     val activeLineIndex by remember(lyrics, validLyrics) {
         derivedStateOf {
@@ -1245,12 +1575,24 @@ private fun FlowyLyricsView(
         }
     }
 
+    val tapUnblurModifier = if (!isBlurDisabled) {
+        Modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null
+        ) {
+            isBlurDisabled = true
+        }
+    } else {
+        Modifier
+    }
+
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(top = 56.dp, bottom = 150.dp, start = 8.dp, end = 8.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
         modifier = modifier
             .fillMaxSize()
+            .then(tapUnblurModifier)
             .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
             .drawWithContent {
                 drawContent()
@@ -1280,6 +1622,7 @@ private fun FlowyLyricsView(
                 words = resolvedWords,
                 isActive = isActive,
                 distanceFromActive = distanceFromActive,
+                isBlurDisabled = isBlurDisabled,
                 isWordByWordEnabled = isWordByWordEnabled && resolvedWords.isNotEmpty(),
                 currentTimeProvider = currentTimeProvider,
                 activeColor = activeColor,
@@ -1295,6 +1638,7 @@ private fun LyricLineItem(
     words: List<TimedLyricWord>,
     isActive: Boolean,
     distanceFromActive: Int,
+    isBlurDisabled: Boolean,
     isWordByWordEnabled: Boolean,
     currentTimeProvider: () -> Long,
     activeColor: Color,
@@ -1311,17 +1655,17 @@ private fun LyricLineItem(
 
     val blurRadius by animateDpAsState(
         targetValue = when {
-            isActive -> 0.dp
+            isBlurDisabled || isActive -> 0.dp
             distanceFromActive == 1 -> 1.dp
             else -> 2.5.dp
         },
-        animationSpec = tween(durationMillis = 400),
+        animationSpec = tween(durationMillis = if (isBlurDisabled) 220 else 400),
         label = "lineBlur"
     )
 
     val alpha by animateFloatAsState(
-        targetValue = if (isActive) 1f else 0.55f,
-        animationSpec = tween(durationMillis = 400),
+        targetValue = if (isActive) 1f else if (isBlurDisabled) 0.72f else 0.55f,
+        animationSpec = tween(durationMillis = if (isBlurDisabled) 240 else 400),
         label = "lineAlpha"
     )
 
@@ -1334,7 +1678,7 @@ private fun LyricLineItem(
                 this.alpha = alpha
                 transformOrigin = TransformOrigin(0f, 0.5f)
             }
-            .blur(blurRadius)
+            .then(if (blurRadius > 0.05.dp) Modifier.blur(blurRadius) else Modifier)
             .clip(RoundedCornerShape(12.dp))
             .padding(vertical = 4.dp, horizontal = 4.dp)
     ) {
@@ -1656,19 +2000,31 @@ internal fun SeekablePreviewProgressBar(
 @Composable
 private fun CardTagPill(
     text: String,
-    textColor: Color
+    textColor: Color,
+    accentColor: Color? = null,
+    isEmphasized: Boolean = false
 ) {
     val colors = TunelyxTheme.colors
+    val pillBg = when {
+        isEmphasized && accentColor != null -> accentColor.copy(alpha = if (colors.isDark) 0.14f else 0.10f)
+        colors.isDark -> Color(0x14FFFFFF)
+        else -> colors.bgSurface
+    }
+    val pillBorder = when {
+        isEmphasized && accentColor != null -> accentColor.copy(alpha = if (colors.isDark) 0.34f else 0.28f)
+        else -> colors.borderSubtle
+    }
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(if (colors.isDark) Color(0x14FFFFFF) else colors.bgSurface)
-            .border(0.8.dp, colors.borderSubtle, RoundedCornerShape(8.dp))
+            .background(pillBg)
+            .border(0.8.dp, pillBorder, RoundedCornerShape(8.dp))
             .padding(horizontal = 10.dp, vertical = 4.dp)
     ) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (isEmphasized) FontWeight.SemiBold else FontWeight.Medium,
             color = textColor,
             maxLines = 1
         )

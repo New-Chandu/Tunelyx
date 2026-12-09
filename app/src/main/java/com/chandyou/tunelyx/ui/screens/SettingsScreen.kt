@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,6 +64,7 @@ import com.chandyou.tunelyx.ui.animations.AppearanceSettingsButton
 import com.chandyou.tunelyx.ui.animations.FilterListSettingsButton
 import com.chandyou.tunelyx.ui.animations.MusicInteractionPalette
 import com.chandyou.tunelyx.ui.animations.PlaybackSettingsButton
+import com.chandyou.tunelyx.ui.components.LocalTunelyxWindowSpec
 import com.chandyou.tunelyx.ui.components.appleOverscroll
 import com.chandyou.tunelyx.ui.theme.TunelyxIcons
 import com.chandyou.tunelyx.ui.theme.TunelyxTheme
@@ -173,16 +175,19 @@ fun SettingsScreen(
     )
     val dividerColor = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.08f else 0.10f)
     val subDividerColor = colors.borderSubtle.copy(alpha = if (colors.isDark) 0.06f else 0.08f)
+    val windowSpec = LocalTunelyxWindowSpec.current
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(colors.bgBase)
             .statusBarsPadding()
-            .navigationBarsPadding()
+            .navigationBarsPadding(),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(
             modifier = Modifier
+                .widthIn(max = windowSpec.maxSettingsWidth)
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .padding(top = 12.dp, bottom = 10.dp),
@@ -202,7 +207,7 @@ fun SettingsScreen(
             Text(
                 text = "Settings",
                 style = MaterialTheme.typography.headlineMedium,
-                fontSize = 22.sp,
+                fontSize = 25.sp,
                 color = colors.textPrimary
             )
         }
@@ -210,6 +215,7 @@ fun SettingsScreen(
         Column(
             modifier = Modifier
                 .weight(1f)
+                .widthIn(max = windowSpec.maxSettingsWidth)
                 .fillMaxWidth()
                 .appleOverscroll()
                 .verticalScroll(rememberScrollState())
