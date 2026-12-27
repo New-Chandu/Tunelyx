@@ -15,3 +15,8 @@ Desktop.ini
 .kotlin
 *.log
 *.hprof
+
+# Release signing keys & credentials
+*.jks
+*.keystore
+keystore.properties
